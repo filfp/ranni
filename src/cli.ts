@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { RanniError } from './errors'
 import { runInit } from './init'
 import type { Io } from './init'
+import { renderImport, runImport } from './import'
 import { renderHuman } from './render'
 import { run } from './runner'
 import { buildStatus } from './status'
@@ -14,6 +15,9 @@ Usage:
   ranni status [id...] [--json] [--kind <kind>]
                                           Board derived from Relic, Git and the Git host
                                           (default kind: the one ranni.md names, else work)
+  adapter | ranni import [--dry-run] [--json] [--kind <kind>]
+                                          Create work items from JSON Lines on standard input
+                                          (origin, title, body, waiting); skip origins already present
   ranni --help | --version
 `
 
@@ -68,6 +72,27 @@ export async function main(argv: string[], cwd: string, io: Io): Promise<number>
         )
         io.out(json ? JSON.stringify(model, null, 2) + '\n' : renderHuman(model))
         return 0
+      }
+      case 'import': {
+        let json = false
+        let dryRun = false
+        let kind: string | undefined
+        for (let i = 0; i < rest.length; i++) {
+          const a = rest[i]
+          if (a === '--json') json = true
+          else if (a === '--dry-run') dryRun = true
+          else if (a === '--kind') {
+            const v = rest[++i]
+            if (!v || v.startsWith('-')) throw new RanniError('--kind needs a value.')
+            kind = v
+          } else if (a.startsWith('--kind=')) kind = a.slice('--kind='.length)
+          else throw new RanniError(`ranni import takes only --dry-run, --json and --kind (got "${a}").`)
+        }
+        const input = await io.input?.()
+        if (input === undefined) throw new RanniError('ranni import reads JSON Lines from standard input; pipe an adapter into it.')
+        const model = await runImport({ run, now: new Date(), cwd }, { kind, dryRun }, input)
+        io.out(json ? JSON.stringify(model, null, 2) + '\n' : renderImport(model))
+        return model.results.some(r => r.outcome === 'invalid') ? 1 : 0
       }
       default:
         throw new RanniError(`Unknown command "${cmd}". Try ranni --help.`)

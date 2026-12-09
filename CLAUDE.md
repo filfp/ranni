@@ -1,6 +1,6 @@
 # ranni
 
-Ranni 2: a small CLI (`ranni init`, `ranni status`) for the work frontier of agent-driven work. The
+Ranni 2: a small CLI (`ranni init`, `ranni status`, `ranni import`) for the work frontier of agent-driven work. The
 contract is [`.relic/specs/001-work-frontier/index.html`](.relic/specs/001-work-frontier/index.html).
 Read it before changing behavior, especially "State is derived, never stored" and "Regression alarms".
 
@@ -25,6 +25,8 @@ relic verify        # this repo is a Relic project
 - `src/kind.ts`: kind defaults, validation, trailer key and identity prefix
 - `src/status.ts`: orchestration of one `status` read; `src/render.ts`: human board
 - `src/derive.ts`: pure label derivation; keep it free of I/O
+- `src/import.ts`: `ranni import` (contract parsing, identity draw, work item text). Spec:
+  [`.relic/specs/002-import/index.html`](.relic/specs/002-import/index.html)
 - `src/relic.ts`, `src/git.ts`, `src/host.ts`: the three evidence sources
 - `src/worktree.ts`: work items read from other worktrees whose branch names them
 - `src/runner.ts`: the only place subprocesses start; tests inject a fake (`test/fakes.ts`)
@@ -43,7 +45,9 @@ copy to GitHub Packages as `@filfp/ranni-cli`.
 ## Rules
 
 - Relic is consumed through `relic search --kind <kind> --json` only, including each work item's
-  metadata (`waiting`). Ranni never opens corpus files.
+  metadata (`waiting`, `origin`). Ranni never opens corpus files. Its only writes are
+  `ranni init`'s `ranni.md` and `ranni import`'s new work-item files, created with flag `wx`;
+  import never reads, edits or deletes an existing work item.
 - State is derived at read time. No stored status, queue, lock, cache, config file or env config.
 - Never spawn, schedule or configure agents; never read harness-specific session state.
 - No staleness thresholds and no computed blocking.

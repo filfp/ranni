@@ -57,6 +57,7 @@ export function parseSearch(stdout: string): SearchResult {
       title: typeof r.label === 'string' ? r.label : r.id,
       project,
       waiting: 'waiting' in meta ? waitingText(meta.waiting) : undefined,
+      origins: originList(meta.origin),
       links: parseLinks(r.links),
     })
   }
@@ -91,6 +92,12 @@ function parseLinks(v: unknown): LinkRef[] {
     })
   }
   return out
+}
+
+/** The origin key as a list of URIs: Ranni's import matches on it. Non-strings are dropped. */
+export function originList(v: unknown): string[] {
+  const list = Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]
+  return list.filter((x): x is string => typeof x === 'string' && x.length > 0)
 }
 
 /** The waiting key is set: show its text. A bare key still escalates, with a placeholder. */
