@@ -82,6 +82,9 @@ whose branch names it (`ticket/TICKET-k3x9p-push` for `TICKET-k3x9p`) replaces t
 one that exists only there is added. In `--json`, such an item carries
 `source: { root, branch }`: its `path` is relative to that worktree's project folder.
 
+In `--json`, an item that carries `origin` lists it as `origins` (always a list), so an adapter
+can tell which open item already holds a source item and import into it.
+
 ## `ranni import`
 
 ```bash
