@@ -1,10 +1,10 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { stringify } from 'yaml'
+import { parse, stringify } from 'yaml'
 import { RanniError } from './errors'
 import { LEGACY_KIND, idPrefix, validateKind } from './kind'
 import { findProjectRoot, recordKindRoot } from './project'
-import { findRanniKind, searchWork } from './relic'
+import { findRanniKind, originList, searchWork } from './relic'
 import type { Runner } from './runner'
 import type { WorkItem } from './types'
 import { listWorktrees, overlayWorktrees, readWorktrees } from './worktree'
@@ -15,9 +15,11 @@ export interface ImportItem {
   title: string
   body?: string
   waiting?: string
+  /** The identity of a current work item to add this line to (003-import-into). */
+  into?: string
 }
 
-const KNOWN = new Set(['origin', 'title', 'body', 'waiting'])
+const KNOWN = new Set(['origin', 'title', 'body', 'waiting', 'into'])
 
 /** An absolute URI with no whitespace: a scheme, a colon and at least one more character. */
 const URI = /^[A-Za-z][A-Za-z0-9+.-]*:\S+$/
@@ -53,15 +55,23 @@ export function parseLines(input: string): ParsedLine[] {
     if (o.waiting !== undefined && (typeof o.waiting !== 'string' || !oneLine(o.waiting))) {
       return out.push({ line, error: 'waiting must be a non-empty question' })
     }
+    if (o.into !== undefined && (typeof o.into !== 'string' || !/^\S+$/.test(o.into.trim()))) {
+      return out.push({ line, error: 'into must be a work item identity' })
+    }
+    const into = typeof o.into === 'string' ? o.into.trim() : undefined
+    const ignored = Object.keys(o).filter(k => !KNOWN.has(k))
+    // The existing item's waiting belongs to its developer and agent; an added line never sets it.
+    if (into && o.waiting !== undefined) ignored.push('waiting')
     out.push({
       line,
       item: {
         origin: o.origin,
         title: oneLine(o.title),
         ...(o.body !== undefined ? { body: o.body as string } : {}),
-        ...(o.waiting !== undefined ? { waiting: oneLine(o.waiting as string) } : {}),
+        ...(o.waiting !== undefined && !into ? { waiting: oneLine(o.waiting as string) } : {}),
+        ...(into ? { into } : {}),
       },
-      ignored: Object.keys(o).filter(k => !KNOWN.has(k)),
+      ignored,
     })
   })
   return out
@@ -120,11 +130,42 @@ export function fenced(text: string): string {
   return `${fence}text\n${body}\n${fence}`
 }
 
+const sourceText = (item: ImportItem) => (item.body !== undefined && item.body.trim() ? fenced(item.body) : 'The source gave no text.')
+
+/**
+ * An existing work item's text with one more source added (003-import-into, "What it writes"): the origin
+ * joins the frontmatter's list, and a section is appended after the last byte. Nothing else changes.
+ * Throws when the frontmatter does not parse. Pure.
+ */
+export function attachText(text: string, created: string, item: ImportItem): string {
+  const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/)
+  if (!m) throw new RanniError('it has no frontmatter')
+  let front: unknown
+  try {
+    front = parse(m[1]!)
+  } catch {
+    throw new RanniError('its frontmatter does not parse')
+  }
+  if (front === null || typeof front !== 'object' || Array.isArray(front)) throw new RanniError('its frontmatter is not a mapping')
+  const meta = front as Record<string, unknown>
+  meta.origin = [...originList(meta.origin), item.origin]
+  const rest = text.slice(m[0].length)
+  const gap = rest.endsWith('\n\n') ? '' : rest.endsWith('\n') ? '\n' : '\n\n'
+  return `---
+${stringify(meta, { lineWidth: 0 })}---
+${rest}${gap}## Also from: ${escapeHeading(item.title)}
+
+Added ${created}.
+
+${sourceText(item)}
+`
+}
+
 /** The text of a new work item (002-import, "The work item it writes"). Pure. */
 export function workItemText(id: string, created: string, item: ImportItem): string {
   const front: Record<string, string> = { id, created, origin: item.origin }
   if (item.waiting) front.waiting = item.waiting
-  const origin = item.body !== undefined && item.body.trim() ? fenced(item.body) : 'The source gave no text.'
+  const origin = sourceText(item)
   return `---
 ${stringify(front, { lineWidth: 0 })}---
 
@@ -160,6 +201,7 @@ export interface ImportOptions {
 export type ImportResult =
   | { line: number; outcome: 'created'; id: string; path: string; origin: string }
   | { line: number; outcome: 'skipped'; id: string; origin: string }
+  | { line: number; outcome: 'attached'; id: string; path: string; origin: string }
   | { line: number; outcome: 'invalid'; reason: string }
 
 export interface ImportModel {
@@ -215,6 +257,39 @@ export async function runImport(deps: ImportDeps, options: ImportOptions, input:
       results.push({ line: p.line, outcome: 'skipped', id: existing, origin: item.origin })
       continue
     }
+    if (item.into) {
+      const target = current.find(it => it.id.toUpperCase() === item.into!.toUpperCase())
+      if (!target) {
+        results.push({ line: p.line, outcome: 'invalid', reason: `into: no current work item ${item.into}` })
+        continue
+      }
+      if (target.source) {
+        results.push({ line: p.line, outcome: 'invalid', reason: `into: ${target.id} is read from the worktree of ${target.source.branch}; import there` })
+        continue
+      }
+      // A federated member's path is relative to that member: import from its own folder.
+      if (target.project && target.project.length > 1) {
+        results.push({ line: p.line, outcome: 'invalid', reason: `into: ${target.id} belongs to ${target.project.join('/')}; import from that project's folder` })
+        continue
+      }
+      const file = join(root, target.path)
+      let next: string
+      try {
+        next = attachText(readFileSync(file, 'utf8'), created, item)
+      } catch (e) {
+        results.push({ line: p.line, outcome: 'invalid', reason: `into: ${target.id} was not changed: ${e instanceof Error ? e.message : String(e)}` })
+        continue
+      }
+      if (!options.dryRun) {
+        const tmp = `${file}.ranni-${process.pid}.tmp`
+        writeFileSync(tmp, next)
+        renameSync(tmp, file)
+      }
+      byOrigin.set(item.origin, target.id)
+      results.push({ line: p.line, outcome: 'attached', id: target.id, path: target.path, origin: item.origin })
+      continue
+    }
+
     let id = ''
     for (let i = 0; i < MAX_DRAWS && !id; i++) {
       const c = `${prefix}-${drawSuffix(random)}`
@@ -267,11 +342,12 @@ export function renderImport(m: ImportModel): string {
   for (const r of m.results) {
     if (r.outcome === 'created') lines.push(`${verb}  ${r.id}  ${r.path}`)
     else if (r.outcome === 'skipped') lines.push(`skipped  ${r.origin}  already ${r.id}`)
+    else if (r.outcome === 'attached') lines.push(`${m.dryRun ? 'would attach' : 'attached'}  ${r.origin}  to ${r.id}`)
     else lines.push(`invalid  line ${r.line}: ${r.reason}`)
   }
   const count = (o: ImportResult['outcome']) => m.results.filter(r => r.outcome === o).length
   lines.push(
-    `${count('created')} ${m.dryRun ? 'to create' : 'created'}, ${count('skipped')} skipped, ${count('invalid')} invalid.`,
+    `${count('created')} ${m.dryRun ? 'to create' : 'created'}, ${count('attached') ? `${count('attached')} ${m.dryRun ? 'to attach' : 'attached'}, ` : ''}${count('skipped')} skipped, ${count('invalid')} invalid.`,
   )
   if (m.ignoredFields.length) lines.push(`Ignored fields the contract does not name: ${m.ignoredFields.join(', ')}.`)
   if (m.duplicateIds.length) lines.push(`Identities on more than one work item: ${m.duplicateIds.join(', ')}.`)

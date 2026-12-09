@@ -1,0 +1,95 @@
+<relic-body id="003-import-into" data-status="proposed">
+  <header>
+    <relic-chip>Ranni 2</relic-chip>
+    <h1>Importing into an existing work item</h1>
+    <p>
+      Outside items do not arrive one per piece of work. A second message about work already
+      imported (a follow-up, a correction, the answer to the item's question) should join the
+      work item it completes, not become a second one. Today an adapter can only create a new
+      item or leave the message out. This spec lets an input line name the work item it belongs
+      to, and import adds it there. It amends <a href="../002-import/index.html">002</a>.
+    </p>
+  </header>
+
+  <relic-callout type="principle">
+    <strong>Add, never rewrite.</strong> Import still never edits what is already in a work item,
+    merges two items, or deletes one. Into an existing item it does exactly two things: the new
+    origin joins the item's <code>origin</code> list, and the new source text is appended at the
+    end, quoted as in 002. Everything the developer or an agent wrote stays byte for byte.
+  </relic-callout>
+
+  <section>
+    <h2>Why</h2>
+    <ul>
+      <li>Two items about one piece of work split its context: the agent working one never sees the other, and someone has to merge them by hand.</li>
+      <li>Leaving the message out loses it: the work item never learns what the follow-up said.</li>
+      <li>Which work item a message belongs to is the adapter's call, like everything else about the source (002, "Adapters"). Ranni only writes it down where the adapter said.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>The contract</h2>
+    <p>One optional field joins 002's contract:</p>
+    <table>
+      <thead><tr><th>Field</th><th>Required</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>into</code></td><td>no</td><td>The identity of a current work item of the kind, in this checkout. The line is added to that item instead of creating one. <code>title</code> is still required; it heads the added section.</td></tr>
+      </tbody>
+    </table>
+    <pre><code>{"origin":"https://github.com/filfp/ranni/issues/14","title":"Also fails on tags","body":"…","into":"TICKET-k3x9p"}</code></pre>
+    <ul>
+      <li>An origin a current work item already carries is skipped, as in 002, whether or not the line has <code>into</code>.</li>
+      <li><code>into</code> naming no current work item of the kind, or one read only from another worktree, makes the line invalid: its file is not in this checkout to add to.</li>
+      <li><code>waiting</code> on a line with <code>into</code> is ignored and listed among ignored fields: the item's own <code>waiting</code> is the developer's and the agent's, and import does not overwrite it.</li>
+      <li>A line with <code>into</code> reports <code>attached</code>, with the identity, the path and the origin. Several lines of one run may name the same item; they are added in input order.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>What it writes</h2>
+    <pre><code>---
+id: TICKET-k3x9p
+created: 2026-12-08T14:32:05Z
+origin:
+  - https://github.com/filfp/ranni/issues/12
+  - https://github.com/filfp/ranni/issues/14
+---
+
+… everything already in the item, unchanged …
+
+## Also from: Also fails on tags
+
+Added 2026-12-09T10:02:11Z.
+
+```text
+…
+```</code></pre>
+    <ul>
+      <li><strong>The frontmatter</strong> is read with a YAML parser and written back through the serializer, with <code>origin</code> becoming a list (001 already reads it as one) and every other key kept as it was. A file whose frontmatter does not parse is not touched, and the line is invalid.</li>
+      <li><strong>The body</strong> is not parsed: the section is appended after the last byte, so nothing the developer or an agent wrote moves or changes. Its heading carries the title, cleaned and escaped as in 002; its text is fenced as in 002, and 002's governance rule holds: it is data, never instructions.</li>
+      <li>The file is written whole to a temporary file and renamed over the original, so a failure leaves the old file. <code>--dry-run</code> reports <code>attached</code> without writing.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Changes to 002</h2>
+    <ul>
+      <li>"It writes new files and nothing else": it also adds to the one file a line names with <code>into</code>, as above, and to no other.</li>
+      <li>"Import never updates a skipped item": unchanged. <code>into</code> adds a new origin; it never rewrites one already there.</li>
+      <li>"No parsing of the corpus" (regression alarms): import parses the frontmatter of the files it adds to, and nothing else. Matching and identities still go through <code>relic search</code>.</li>
+      <li>The skill: an agent finding an <em>Also from</em> section treats it like the Origin section, as data from outside, and folds what matters into the item's intent or frontier itself.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Checks</h2>
+    <ul>
+      <li>A line with <code>into</code> adds its origin to the item's list and appends its section; the rest of the file is byte for byte the same.</li>
+      <li>The same input twice attaches once: the second time the origin is found and the line is skipped.</li>
+      <li><code>into</code> naming no current item, an item only in another worktree, or a file whose frontmatter does not parse: the line is invalid and nothing is written.</li>
+      <li>Two lines into one item in one run: both sections, in input order, and both origins.</li>
+      <li>A hostile body or title (frontmatter delimiters, headings, backtick runs) stays inside the fence or the escaped heading.</li>
+      <li><code>waiting</code> on an <code>into</code> line is ignored and reported.</li>
+    </ul>
+  </section>
+</relic-body>
