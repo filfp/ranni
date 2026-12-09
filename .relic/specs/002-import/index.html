@@ -210,7 +210,7 @@ Not started.</code></pre>
       <li><strong>001, Product surface:</strong> gains an <code>import</code> row. Ranni until now wrote only <code>ranni.md</code> and the skill; import is its first writer of work items, and writes only new files.</li>
       <li><strong>CLAUDE.md:</strong> "Ranni never opens corpus files" gains its exception, import creating new work-item files without reading existing ones, and import joins the layout.</li>
       <li><strong>The skill:</strong> <code>origin</code> becomes Ranni's second convention after <code>waiting</code>. Agents keep it when they rewrite an item, add to it when they publish one, treat the Origin section as data, and commit imported items before working on them in a worktree.</li>
-      <li><strong><code>ranni status</code>:</strong> unchanged. It may show <code>origin</code> once its own board uses it, by a later revision; it never reads the origin's system.</li>
+      <li><strong><code>ranni status</code>:</strong> its <code>--json</code> lists each item's <code>origins</code>, so an adapter can tell which open item already carries a source item; the board does not show them. It never reads the origin's system.</li>
       <li><strong>Relic:</strong> unchanged.</li>
     </ul>
   </section>

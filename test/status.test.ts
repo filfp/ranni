@@ -95,7 +95,7 @@ describe('buildStatus with gh', () => {
 
   test('derives each label and the links between items', async () => {
     const items = [
-      item(1, { links: ['w/WORK-02.md'], metadata: { id: 'WORK-01', waiting: 'Which DB?' } }),
+      item(1, { links: ['w/WORK-02.md'], metadata: { id: 'WORK-01', waiting: 'Which DB?', origin: ['https://e.x/1', 'https://e.x/2'] } }),
       item(2),
       item(3),
       item(4),
@@ -114,6 +114,8 @@ describe('buildStatus with gh', () => {
     const by = Object.fromEntries(m.items.map(i => [i.id, i]))
     expect(by['WORK-01'].label).toBe('waiting')
     expect(by['WORK-01'].waiting).toBe('Which DB?')
+    expect(by['WORK-01'].origins).toEqual(['https://e.x/1', 'https://e.x/2'])
+    expect(by['WORK-02'].origins).toBeUndefined()
     expect(by['WORK-01'].links).toEqual([{ id: 'WORK-02', title: 'Item 2', label: 'in-flight' }])
     expect(by['WORK-02'].label).toBe('in-flight')
     expect(by['WORK-03'].label).toBe('in-review')

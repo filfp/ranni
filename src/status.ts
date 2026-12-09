@@ -37,6 +37,8 @@ export interface ItemStatus {
   source?: ItemSource
   label: Label
   waiting?: string
+  /** URIs of the items in other systems this work item came from or was published to; present when it carries any. */
+  origins?: string[]
   lastActivity?: string
   ageSeconds?: number
   /** The work item's `created`, when it carries one. */
@@ -277,6 +279,7 @@ export async function buildStatus(deps: Deps, options: StatusOptions): Promise<S
         ...(it.source ? { source: it.source } : {}),
         label,
         ...(it.waiting !== undefined ? { waiting: it.waiting } : {}),
+        ...(it.origins.length ? { origins: it.origins } : {}),
         ...(last ? { lastActivity: last, ageSeconds: Math.max(0, Math.round((now.getTime() - Date.parse(last)) / 1000)) } : {}),
         ...(it.created ? { created: it.created, createdAgeSeconds: Math.max(0, Math.round((now.getTime() - Date.parse(it.created)) / 1000)) } : {}),
         branches: ev.git.branches.map(b => ({ name: b.name, remote: b.remote, date: b.date, ...(b.merged !== undefined ? { merged: b.merged } : {}) })),
