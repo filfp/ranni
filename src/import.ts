@@ -101,8 +101,16 @@ export function slugOf(title: string): string {
   return (at > 20 ? cut.slice(0, at) : cut).replace(/-+$/, '')
 }
 
-/** Backslash-escapes the characters Markdown would read as structure in a heading. */
-const escapeHeading = (s: string) => s.replace(/[\\`*_{}[\]()<>#+\-!|~]/g, c => `\\${c}`)
+/**
+ * Backslash-escapes only what Markdown would read as structure inside a heading: emphasis, code, links,
+ * HTML, strikethrough, and a `#` that would open or close the heading. Hyphens, parentheses and the like
+ * stay as written, so the title Relic reports reads as the source wrote it.
+ */
+export const escapeHeading = (s: string) =>
+  s
+    .replace(/[\\`*_[\]<>~]/g, c => `\\${c}`)
+    .replace(/^#/, '\\#')
+    .replace(/(\s)(#+)$/, (_, sp: string, run: string) => sp + run.replace(/#/g, '\\#'))
 
 /** A fence longer than any backtick run in the text, so the text cannot close it. */
 export function fenced(text: string): string {
