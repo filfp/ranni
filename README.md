@@ -9,7 +9,7 @@ Spec: [`.relic/specs/001-work-frontier/index.html`](.relic/specs/001-work-fronti
 
 ## Requirements
 
-- Relic 2.4.0 or later, with structured search (`relic search --kind <kind> --json`,
+- Relic 2.4.1 or later, with structured search (`relic search --kind <kind> --json`,
   `formatVersion` 1). Ranni consumes Relic's read model and never parses the corpus. In a
   federation, Relic 2.4.0's `projects` list gives each member's root, so Git and `gh` evidence is
   read in each member's own repository (members sharing one repository share one read). Older
@@ -119,8 +119,8 @@ Spec: [`.relic/specs/002-import/index.html`](.relic/specs/002-import/index.html)
 
 An identity is the kind in capitals and five random Crockford base32 characters
 (`TICKET-k3x9p`), drawn by whoever creates the item, so creating one reads no shared state.
-Numeric identities such as `TICKET-042` stay valid. Relic 2.4.0's `relic verify` warns about
-non-numeric record suffixes; the Relic release after it accepts them.
+Numeric identities such as `TICKET-042` stay valid. Relic accepts non-numeric record suffixes
+from 2.4.1; on 2.4.0, `relic verify` warns about them and everything else works.
 
 ## The executor contract
 
