@@ -55,8 +55,9 @@ ranni status [id...] [--json] [--kind <kind>]
 Without `--kind`, the kind is the one `ranni.md` names (found with
 `relic search --kind shared --meta ranni-kind --json`), else `work`.
 
-A read-only board grouped by the first label that applies, with the age of the last activity
-and links to related work items (`-> TICKET-041 in review`):
+A read-only board grouped by the first label that applies, with the age of the last activity,
+the item's own age when it carries `created` (`created 3d`), and links to related work items
+(`-> TICKET-7wq2m in review`):
 
 1. Waiting on you: the `waiting` frontmatter key is set.
 2. Ready to close: a pull request mentioning it is merged (or, without `gh`, a branch fully merged).

@@ -20,6 +20,8 @@ export interface WorkItem {
   project?: string[]
   /** Set when the waiting key is present; empty string when it carries no question. */
   waiting?: string
+  /** When the item was written, ISO 8601, from the `created` key; undefined when absent or not a date. */
+  created?: string
   /** URIs of the items in other systems this work item came from or was published to. */
   origins: string[]
   /** Outgoing links as resolved by Relic. */

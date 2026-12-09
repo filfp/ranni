@@ -58,6 +58,7 @@ export function parseSearch(stdout: string): SearchResult {
       project,
       waiting: 'waiting' in meta ? waitingText(meta.waiting) : undefined,
       origins: originList(meta.origin),
+      ...createdField(meta.created),
       links: parseLinks(r.links),
     })
   }
@@ -92,6 +93,12 @@ function parseLinks(v: unknown): LinkRef[] {
     })
   }
   return out
+}
+
+/** The created key when it holds a date; anything else is ignored. */
+export function createdField(v: unknown): { created?: string } {
+  const s = v instanceof Date ? v.toISOString() : typeof v === 'string' ? v.trim() : undefined
+  return s && Number.isFinite(Date.parse(s)) ? { created: s } : {}
 }
 
 /** The origin key as a list of URIs: Ranni's import matches on it. Non-strings are dropped. */
