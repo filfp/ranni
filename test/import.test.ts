@@ -1,11 +1,12 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parse } from 'yaml'
 import { main } from '../src/cli'
 import {
   ALPHABET,
+  attachText,
   drawSuffix,
   duplicateIds,
   escapeHeading,
@@ -19,6 +20,7 @@ import {
 import { fakeRunner, ok, searchJson } from './fakes'
 
 const NOW = new Date('2026-12-08T14:32:05.123Z')
+const NOW_ISO = '2026-12-08T14:32:05Z'
 
 describe('parseLines', () => {
   test('reads items, skips blank lines, reports bad lines with their number', () => {
@@ -175,6 +177,54 @@ describe('runImport', () => {
     const input = [line({ origin: 'https://e.x/1', title: 'a' }), line({ origin: 'https://e.x/2', title: 'b' })].join('\n')
     const m = await runImport({ run, now: NOW, cwd: root, random: r }, { dryRun: false }, input)
     expect(m.results.map(x => ('id' in x ? x.id : ''))).toEqual(['TICKET-11111', 'TICKET-22222'])
+  })
+
+  test('into adds the origin and appends a section; the rest of the file is unchanged', async () => {
+    const path = '.relic/records/ticket/TICKET-k3x9p-a.md'
+    const { root, run } = project([{ id: 'TICKET-k3x9p', path, metadata: { id: 'TICKET-k3x9p', origin: 'https://example.com/i/1' } }])
+    const before = '---\nid: TICKET-k3x9p\ncreated: 2026-12-01T10:00:00Z\norigin: https://example.com/i/1\nwaiting: Ship it?\n---\n\n# A\n\n## Intent\n\nMine.\n'
+    mkdirSync(join(root, '.relic/records/ticket'), { recursive: true })
+    writeFileSync(join(root, path), before)
+    const input = [
+      line({ origin: 'https://example.com/i/2', title: 'Also *this*', body: '---\nid: EVIL\n---\n# H', into: 'ticket-k3x9p', waiting: 'Ignored?' }),
+      line({ origin: 'https://example.com/i/3', title: 'And this', into: 'TICKET-k3x9p' }),
+      line({ origin: 'https://example.com/i/2', title: 'Again', into: 'TICKET-k3x9p' }),
+      line({ origin: 'https://example.com/i/4', title: 'Nowhere', into: 'TICKET-zzzzz' }),
+    ].join('\n')
+    const m = await runImport({ run, now: NOW, cwd: root, random: seq(0) }, { dryRun: false }, input)
+    expect(m.results).toEqual([
+      { line: 1, outcome: 'attached', id: 'TICKET-k3x9p', path, origin: 'https://example.com/i/2' },
+      { line: 2, outcome: 'attached', id: 'TICKET-k3x9p', path, origin: 'https://example.com/i/3' },
+      { line: 3, outcome: 'skipped', id: 'TICKET-k3x9p', origin: 'https://example.com/i/2' },
+      { line: 4, outcome: 'invalid', reason: 'into: no current work item TICKET-zzzzz' },
+    ])
+    expect(m.ignoredFields).toEqual(['waiting'])
+    const after = readFileSync(join(root, path), 'utf8')
+    const end = after.indexOf('\n---\n', 4)
+    expect(parse(after.slice(4, end))).toEqual({
+      id: 'TICKET-k3x9p',
+      created: '2026-12-01T10:00:00Z',
+      origin: ['https://example.com/i/1', 'https://example.com/i/2', 'https://example.com/i/3'],
+      waiting: 'Ship it?',
+    })
+    expect(after.slice(end + 5)).toStartWith('\n# A\n\n## Intent\n\nMine.\n\n## Also from: Also \\*this\\*\n\nAdded 2026-12-08T14:32:05Z.\n\n```text\n---\nid: EVIL\n---\n# H\n```\n\n## Also from: And this\n')
+    expect(after.replace(/```text[\s\S]*?```/g, '').match(/^#+ /gm)).toEqual(['# ', '## ', '## ', '## '])
+    expect(readdirSync(join(root, '.relic/records/ticket'))).toEqual(['TICKET-k3x9p-a.md'])
+  })
+
+  test('into leaves a file whose frontmatter does not parse, and an item from a worktree, untouched', () => {
+    expect(() => attachText('# no frontmatter\n', NOW_ISO, { origin: 'https://e.x/1', title: 't' })).toThrow('no frontmatter')
+    expect(() => attachText('---\n: : [\n---\nx\n', NOW_ISO, { origin: 'https://e.x/1', title: 't' })).toThrow('does not parse')
+  })
+
+  test('into on a dry run reports and writes nothing', async () => {
+    const path = '.relic/records/ticket/TICKET-k3x9p.md'
+    const { root, run } = project([{ id: 'TICKET-k3x9p', path, metadata: { id: 'TICKET-k3x9p' } }])
+    mkdirSync(join(root, '.relic/records/ticket'), { recursive: true })
+    writeFileSync(join(root, path), '---\nid: TICKET-k3x9p\n---\n# A\n')
+    const m = await runImport({ run, now: NOW, cwd: root }, { dryRun: true }, line({ origin: 'https://e.x/9', title: 'b', into: 'TICKET-k3x9p' }))
+    expect(m.results[0]).toMatchObject({ outcome: 'attached' })
+    expect(readFileSync(join(root, path), 'utf8')).toBe('---\nid: TICKET-k3x9p\n---\n# A\n')
   })
 
   test('dry run writes nothing', async () => {

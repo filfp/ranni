@@ -103,8 +103,13 @@ Creates work items from JSON Lines on standard input, one item per line:
 - New items get a random identity, `created`, `origin`, and `waiting` when the line set one.
   Intent starts empty; the source's text is quoted in a fenced block under **Origin**, where
   nothing is read as Markdown.
-- Import only writes new files: no commit, and never an edit to an existing item. An invalid
-  line is reported and skipped, and the exit status is then non-zero.
+- `into` (optional) names a current work item, for a line that completes work already imported:
+  its origin joins that item's `origin` list and its text is appended at the end as an
+  **Also from** section, quoted the same way. Nothing already in the item changes, and
+  `waiting` on such a line is ignored.
+- Import writes new files, and adds to the one existing item a line names with `into`; it never
+  commits and never changes what an item already says. An invalid line is reported and skipped,
+  and the exit status is then non-zero.
 
 Ranni ships no adapters. Any program that prints the contract is one, for example:
 
