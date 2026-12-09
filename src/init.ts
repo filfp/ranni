@@ -88,7 +88,7 @@ export function addWorkKind(source: string, kind: string = DEFAULT_KIND): YamlEd
 
 /** The generated ranni.md for a kind. */
 export function ranniDocText(kind: string): string {
-  const id = `${idPrefix(kind)}-042`
+  const id = `${idPrefix(kind)}-k3x9p`
   return `---
 id: ${RANNI_DOC_ID}
 ${KIND_KEY}: ${kind}
@@ -249,6 +249,8 @@ export function escapeReason(root: string, path: string): string | undefined {
 export interface Io {
   out: (s: string) => void
   err: (s: string) => void
+  /** Standard input as text; undefined when it is a terminal. Only `ranni import` reads it. */
+  input?: () => Promise<string | undefined>
 }
 
 export function runInit(cwd: string, io: Io, template = templateDir(), kindOption?: string): number {

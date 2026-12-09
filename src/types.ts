@@ -20,6 +20,8 @@ export interface WorkItem {
   project?: string[]
   /** Set when the waiting key is present; empty string when it carries no question. */
   waiting?: string
+  /** URIs of the items in other systems this work item came from or was published to. */
+  origins: string[]
   /** Outgoing links as resolved by Relic. */
   links: LinkRef[]
   /** Set when the item was read from another worktree, whose branch names it. */

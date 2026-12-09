@@ -40,8 +40,8 @@ installs the Ranni skill next to every installed Relic skill (`<dot-dir>/skills/
 
 The kind is `--kind`, else the one `ranni.md` already names, else `work` when `relic.yaml`
 already declares it (projects from Ranni 0.2), else `ticket`. The kind sets the identities,
-branches and trailer: `ticket` gives `TICKET-042`, `ticket/TICKET-042-push` and
-`Ticket: TICKET-042`. `ranni.md` is an ordinary Relic document, so the name lives in the
+branches and trailer: `ticket` gives `TICKET-k3x9p`, `ticket/TICKET-k3x9p-push` and
+`Ticket: TICKET-k3x9p`. `ranni.md` is an ordinary Relic document, so the name lives in the
 corpus without a Ranni configuration file or a Ranni key in `relic.yaml`. Changing the kind
 later leaves the previous kind's records where they are. Running init again only refreshes the
 skill and prints what changed.
@@ -77,17 +77,58 @@ There is no staleness threshold and no computed blocking; the reader decides.
 
 Agents usually work in their own Git worktrees, so status also reads every worktree of the
 repository whose branch names an identity of the kind. The copy of a work item in the worktree
-whose branch names it (`ticket/TICKET-042-push` for `TICKET-042`) replaces the checkout's, and
+whose branch names it (`ticket/TICKET-k3x9p-push` for `TICKET-k3x9p`) replaces the checkout's, and
 one that exists only there is added. In `--json`, such an item carries
 `source: { root, branch }`: its `path` is relative to that worktree's project folder.
+
+## `ranni import`
+
+```bash
+adapter … | ranni import [--dry-run] [--json] [--kind <kind>]
+```
+
+Creates work items from JSON Lines on standard input, one item per line:
+
+```json
+{"origin":"https://github.com/filfp/ranni/issues/12","title":"Status hides stacked PRs on forks","body":"…","waiting":"Take it on?"}
+```
+
+- `origin` (required) is the item's URI in its own system, with no whitespace, compared as an
+  exact string. `title` is required; `body` and `waiting` are optional. Other fields are
+  ignored and listed in the report.
+- A line whose `origin` a current work item already carries (in its `origin`, a URI or a
+  list) is skipped. Nothing else is remembered: dismiss an import for good in its source, and
+  have the adapter print only open items.
+- New items get a random identity, `created`, `origin`, and `waiting` when the line set one.
+  Intent starts empty; the source's text is quoted in a fenced block under **Origin**, where
+  nothing is read as Markdown.
+- Import only writes new files: no commit, and never an edit to an existing item. An invalid
+  line is reported and skipped, and the exit status is then non-zero.
+
+Ranni ships no adapters. Any program that prints the contract is one, for example:
+
+```bash
+gh issue list --state open --label ranni --json url,title,body \
+  | jq -c '.[] | {origin: .url, title, body}' \
+  | ranni import
+```
+
+Spec: [`.relic/specs/002-import/index.html`](.relic/specs/002-import/index.html)
+
+## Identities
+
+An identity is the kind in capitals and five random Crockford base32 characters
+(`TICKET-k3x9p`), drawn by whoever creates the item, so creating one reads no shared state.
+Numeric identities such as `TICKET-042` stay valid. Relic 2.4.0's `relic verify` warns about
+non-numeric record suffixes; the Relic release after it accepts them.
 
 ## The executor contract
 
 Any agent or human leaves traces the board can read. With the `ticket` kind:
 
-- the branch name contains the identity, for example `ticket/TICKET-042-push`;
-- commits carry a trailer named after the kind, `Ticket: TICKET-042`;
-- the pull request title or head branch mentions the identity, or its body carries `Ticket: TICKET-042`;
+- the branch name contains the identity, for example `ticket/TICKET-k3x9p-push`;
+- commits carry a trailer named after the kind, `Ticket: TICKET-k3x9p`;
+- the pull request title or head branch mentions the identity, or its body carries `Ticket: TICKET-k3x9p`;
 - the current frontier section of the work item is rewritten at natural stopping points.
 
 ## Development
