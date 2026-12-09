@@ -115,7 +115,7 @@ Not started.</code></pre>
       <li><strong>Intent starts empty.</strong> It belongs to the developer (001, "A work item is a living document"), and an imported item's intent was written somewhere else.</li>
       <li><strong>The source's text goes in a fenced block</strong> under <em>Origin</em>, with a fence longer than any backtick run inside it. Inside a fence nothing is Markdown: no heading, no HTML, and no link that would become an edge in Relic's graph or a backlink into a real spec.</li>
       <li><strong>The body is written whole.</strong> How much of the source to pass, a full transcript or a summary that leaves the rest behind the origin, is the adapter's choice.</li>
-      <li><strong>The title is cleaned to one line:</strong> control characters and Unicode line and paragraph separators become spaces, and Markdown's special characters are escaped in the heading.</li>
+      <li><strong>The title is cleaned to one line:</strong> control characters and Unicode line and paragraph separators become spaces, and the characters Markdown would read as structure in the heading (emphasis, code, links, HTML, strikethrough, and a <code>#</code> that would open or close it) are escaped. Other punctuation stays as written, so the title Relic reports reads as the source wrote it.</li>
       <li><strong>The file name</strong> is the identity and a slug of the title, or the identity alone when the title leaves no slug.</li>
       <li><strong>Frontmatter goes through a YAML serializer,</strong> never text interpolation.</li>
     </ul>

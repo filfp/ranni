@@ -8,6 +8,7 @@ import {
   ALPHABET,
   drawSuffix,
   duplicateIds,
+  escapeHeading,
   fenced,
   isoSecond,
   parseLines,
@@ -92,9 +93,17 @@ describe('the work item text', () => {
       origin: 'https://example.com/i/1#frag',
       waiting: 'Take: it? #yes',
     })
-    expect(rest).toContain('# \\# \\[spec\\]\\(../../specs/x.html\\) \\<b\\>')
+    expect(rest).toContain('# \\# \\[spec\\](../../specs/x.html) \\<b\\>')
     expect(rest).toContain('````text\n---\nid: EVIL\n---\n# Heading\n[link](../../README.md)\n```\nclose?\n````')
     expect(rest.replace(/````text[\s\S]*?````/, '').match(/^#+ /gm)).toEqual(['# ', '## ', '## ', '## '])
+  })
+
+  test('heading escapes only structure; ordinary punctuation stays readable', () => {
+    expect(escapeHeading('Fix failing pr-check on x-bst PR (BST-T66)!')).toBe('Fix failing pr-check on x-bst PR (BST-T66)!')
+    expect(escapeHeading('Issue #42 + C# | a.b')).toBe('Issue #42 + C# | a.b')
+    expect(escapeHeading('*bold* _it_ `code` ~~s~~ a\\b')).toBe('\\*bold\\* \\_it\\_ \\`code\\` \\~\\~s\\~\\~ a\\\\b')
+    expect(escapeHeading('Close it ##')).toBe('Close it \\#\\#')
+    expect(escapeHeading('#hashtag')).toBe('\\#hashtag')
   })
 
   test('an item with no body says so', () => {
