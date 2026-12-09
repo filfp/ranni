@@ -1,6 +1,6 @@
 ---
 name: ranni
-description: Use Ranni's work frontier to pick up, continue, hand off, and close in-flight work that outlives one session or one agent. Use when the repository has a shared ranni.md or its relic.yaml declares a work record kind, the developer names a work item such as TICKET-042 or WORK-042, the current branch name contains a work identity, or the developer asks to track, split, hand off, or check ongoing work.
+description: Use Ranni's work frontier to pick up, continue, hand off, and close in-flight work that outlives one session or one agent. Use when the repository has a shared ranni.md or its relic.yaml declares a work record kind, the developer names a work item such as TICKET-k3x9p, WORK-k3x9p or an older TICKET-042, the current branch name contains a work identity, or the developer asks to track, split, hand off, or check ongoing work.
 ---
 
 # Ranni
@@ -34,10 +34,10 @@ A small task needs no work item. Using Ranni creates no obligation.
 Every executor follows the same contract, including you. The names follow the kind;
 with `ticket`:
 
-- the branch name contains the identity, for example `ticket/TICKET-042-push`;
-- every commit carries the trailer `Ticket: TICKET-042` (the kind, capitalized);
-- the pull request title mentions the identity, or its body carries `Ticket: TICKET-042`.
-  Mentioning another item in the body ("depends on TICKET-041") does not tie the PR to it.
+- the branch name contains the identity, for example `ticket/TICKET-k3x9p-push`;
+- every commit carries the trailer `Ticket: TICKET-k3x9p` (the kind, capitalized);
+- the pull request title mentions the identity, or its body carries `Ticket: TICKET-k3x9p`.
+  Mentioning another item in the body ("depends on TICKET-7wq2m") does not tie the PR to it.
 
 To parallelize, use what this harness offers: subagents, sessions, worktrees. Hand each
 executor the identity and these rules, and ask it to rewrite the frontier when it stops.

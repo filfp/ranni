@@ -16,14 +16,20 @@ or land in separate parts. Otherwise, do the work and leave no record.
 ## Write It
 
 Write it in the work kind's root, taken from `relic.yaml`. The identity is the kind in
-capitals and a number: `TICKET-042` for `ticket`. Allocate it the way the Relic skill
-does, from the greatest current identity in that root, with no counter or reservation.
+capitals, a hyphen and five random lowercase characters from Crockford's base32 alphabet
+(`0-9` and `a-z` without `i`, `l`, `o`, `u`): `TICKET-k3x9p` for `ticket`. Draw it at
+random, never from the other identities; draw again only if a current work item already
+carries it. Older numeric identities such as `TICKET-042` stay as they are.
 Name the file after the identity and a readable slug, for example
-`TICKET-042-push-notifications.md`.
+`TICKET-k3x9p-push-notifications.md`.
+
+Set `created` to the current time in UTC, as ISO 8601 to the second. Never change it
+afterwards, and never add it to an item that has none.
 
 ```markdown
 ---
-id: TICKET-042
+id: TICKET-k3x9p
+created: 2026-12-08T14:32:05Z
 ---
 
 # Push notifications
@@ -39,11 +45,11 @@ Not started.
 ## Relationships
 
 - [Notifications spec](../../specs/007-notifications/index.html)
-- Depends on [TICKET-041](./TICKET-041-notification-api.md)
+- Depends on [TICKET-7wq2m](./TICKET-7wq2m-notification-api.md)
 ```
 
-- Only `id` is required. `waiting` is Ranni's one convention; any other key is the
-  project's.
+- Only `id` is required. `created` and `waiting` are Ranni's conventions; any other key
+  is the project's.
 - Express relationships as ordinary relative links in the body, never as frontmatter
   values, so they become edges in Relic's graph.
 - Ask only the questions that block a first step. Do not specify the work completely

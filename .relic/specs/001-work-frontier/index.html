@@ -44,7 +44,7 @@
       <li>Work items are an ordinary record kind declared by the host project in its <code>relic.yaml</code>, for example <code>ticket: .relic/records/ticket</code> with identities such as <code>TICKET-001</code>. Relic reserves nothing for Ranni and Ranni adds no configuration file.</li>
       <li>The project names its work kind in an ordinary shared Relic document, <code>&lt;shared&gt;/ranni.md</code> with <code>id: SHARED-ranni</code> and the metadata key <code>ranni-kind</code>. Relic keeps metadata opaque, so the name lives in the corpus, indexed and versioned, without a Ranni key in <code>relic.yaml</code> (which accepts only <code>topology</code> and <code>federation</code>) and without a configuration file of Ranni's own. Records never refer to it.</li>
       <li>Ranni reads the kind that <code>ranni.md</code> names, found with <code>relic search --kind shared --meta ranni-kind --json</code>; without it, the kind named <code>work</code>; an option names another declared kind. Federation members' <code>ranni.md</code> are ignored: the root project decides. Two root documents naming different kinds are an error.</li>
-      <li>The kind sets the names executors use: identities are the kind in capitals and a number (<code>TICKET-042</code>), branches start with the kind (<code>ticket/TICKET-042-push</code>), and the trailer is the kind capitalized (<code>Ticket: TICKET-042</code>).</li>
+      <li>The kind sets the names executors use: identities are the kind in capitals and a random suffix (<code>TICKET-k3x9p</code>, see <a href="#identities">Identities</a>), branches start with the kind (<code>ticket/TICKET-k3x9p-push</code>), and the trailer is the kind capitalized (<code>Ticket: TICKET-k3x9p</code>).</li>
       <li>Selection goes through Relic's structured search (<code>relic search --kind work --meta … --json</code>), which Relic accepts on its own merits in its <code>003-structured-search</code> specification. Ranni declares which versions of that JSON format it supports. Relic filters combine only with AND; when Ranni needs another combination, it runs several searches and merges the results itself.</li>
       <li>Relic's search, viewer, verify, links, backlinks, and federation work on work items unchanged. In a federated project, work spread across member repositories composes for free.</li>
       <li>There is no plugin contract in Relic. Ranni extends Relic by consuming its public read model, not by being loaded into it.</li>
@@ -54,7 +54,7 @@
   <section>
     <h2>A work item is a living document</h2>
     <p>
-      A work item is Markdown with only <code>id</code> required. The Ranni skill writes
+      A work item is Markdown with only <code>id</code> required, plus <code>created</code> when it is written (see <a href="#identities">Identities</a>). The Ranni skill writes
       it with conventional sections, but neither Relic nor Ranni enforces them:
     </p>
     <table>
@@ -96,6 +96,30 @@
       Changing or cutting intent, and closing a work item, still need developer
       approval.
     </relic-callout>
+  </section>
+
+  <section id="identities">
+    <h2>Identities and creation time</h2>
+    <p>
+      An identity is the kind in capitals, a hyphen and five random characters from Crockford's
+      base32 alphabet (<code>0-9</code> and <code>a-z</code> without <code>i</code>,
+      <code>l</code>, <code>o</code>, <code>u</code>), written in lowercase:
+      <code>TICKET-k3x9p</code>. Whoever creates the item draws it, and draws again if a current
+      work item already carries it.
+    </p>
+    <ul>
+      <li>Creating an item reads no shared state. Sequential numbers had to read the greatest identity, collided between worktrees and machines, and gave a deleted item's number, with its old branches and trailers, to the next item.</li>
+      <li>About 33 million values make a collision unlikely for any one project's lifetime, and a deleted item's identity practically never returns.</li>
+      <li>Matching is unchanged: an identity is found as a literal, case-insensitive word wherever executors leave it. Identities written before this rule, such as <code>TICKET-042</code>, stay valid and are never renamed.</li>
+    </ul>
+    <p>
+      Identities carry no order. The frontmatter key <code>created</code> does: the moment the
+      item was written, as ISO 8601 in UTC (<code>2026-12-08T14:32:05Z</code>), so it sorts as
+      text. Whoever creates the item writes it, and nobody changes it afterwards. It is a fact,
+      not state: nothing has to keep it current. It is optional when read, since items from
+      before this rule have none. Relic's <code>--meta</code> compares only for equality, so
+      ranges and sorting belong to whoever reads the JSON.
+    </p>
   </section>
 
   <section>
@@ -142,9 +166,9 @@
       keeps the frontier current:
     </p>
     <ul>
-      <li>the branch name contains the identity, for example <code>work/WORK-042-push</code>;</li>
-      <li>commits carry the kind's trailer, such as <code>Ticket: TICKET-042</code>;</li>
-      <li>the pull request title or head branch mentions the identity, or its body carries the trailer line, such as <code>Ticket: TICKET-042</code>; a plain mention in the body, such as "depends on TICKET-041", is not evidence;</li>
+      <li>the branch name contains the identity, for example <code>work/WORK-k3x9p-push</code>;</li>
+      <li>commits carry the kind's trailer, such as <code>Ticket: TICKET-k3x9p</code>;</li>
+      <li>the pull request title or head branch mentions the identity, or its body carries the trailer line, such as <code>Ticket: TICKET-k3x9p</code>; a plain mention in the body, such as "depends on TICKET-7wq2m", is not evidence;</li>
       <li>the current frontier section is updated at natural stopping points.</li>
     </ul>
     <p>
@@ -227,8 +251,8 @@
       <li><strong>Not started:</strong> no traces.</li>
     </ol>
     <ul>
-      <li><strong>No staleness threshold.</strong> Status shows the age of the last activity and sorts by it. Deciding that work stalled belongs to whoever reads it, the developer or the skill.</li>
-      <li><strong>No computed blocking.</strong> Links are untyped, so status shows the label of every work item an item links to, for example <code>→ WORK-041 in review</code>. Deciding that work is blocked belongs to the reader. Dependencies stay ordinary links; there is no <code>depends</code> key.</li>
+      <li><strong>No staleness threshold.</strong> Status shows the age of the last activity and sorts by it, and the item's age when it carries <code>created</code>. Deciding that work stalled belongs to whoever reads it, the developer or the skill.</li>
+      <li><strong>No computed blocking.</strong> Links are untyped, so status shows the label of every work item an item links to, for example <code>→ WORK-7wq2m in review</code>. Deciding that work is blocked belongs to the reader. Dependencies stay ordinary links; there is no <code>depends</code> key.</li>
     </ul>
     <p>
       Evidence comes only from Git and the Git host, never from a specific agent
@@ -289,6 +313,10 @@
             </ul>
             Running it again only refreshes the skill.
           </td>
+        </tr>
+        <tr>
+          <td><code>ranni import</code></td>
+          <td>Deterministic creation of work items from items in other systems, piped in by adapters Ranni does not ship. It writes new files only and never edits one. Specified in <a href="../002-import/index.html">002-import</a>.</td>
         </tr>
       </tbody>
     </table>
