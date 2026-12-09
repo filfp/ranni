@@ -39,6 +39,10 @@ export interface ItemStatus {
   waiting?: string
   lastActivity?: string
   ageSeconds?: number
+  /** The work item's `created`, when it carries one. */
+  created?: string
+  /** Seconds since `created`. */
+  createdAgeSeconds?: number
   branches: { name: string; remote: boolean; date: string; merged?: boolean }[]
   trailerCommits: number
   /** Trailer commits on the default branch. Only present in Git-only mode. */
@@ -274,6 +278,7 @@ export async function buildStatus(deps: Deps, options: StatusOptions): Promise<S
         label,
         ...(it.waiting !== undefined ? { waiting: it.waiting } : {}),
         ...(last ? { lastActivity: last, ageSeconds: Math.max(0, Math.round((now.getTime() - Date.parse(last)) / 1000)) } : {}),
+        ...(it.created ? { created: it.created, createdAgeSeconds: Math.max(0, Math.round((now.getTime() - Date.parse(it.created)) / 1000)) } : {}),
         branches: ev.git.branches.map(b => ({ name: b.name, remote: b.remote, date: b.date, ...(b.merged !== undefined ? { merged: b.merged } : {}) })),
         trailerCommits: ev.git.commits.length,
         ...(ev.git.commits.some(c => c.merged !== undefined)

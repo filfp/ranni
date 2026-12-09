@@ -96,7 +96,8 @@ export function renderHuman(m: StatusModel): string {
       const age = it.ageSeconds !== undefined ? formatAge(it.ageSeconds) : '-'
       const where = it.project && it.project.length > 1 ? `[${it.project.slice(1).join('/')}] ` : ''
       const wt = it.source ? `  ·  worktree ${it.source.branch}` : ''
-      out.push(`  ${it.id.padEnd(idW)}  ${where}${it.title}  ·  ${age}${wt}`)
+      const created = it.createdAgeSeconds !== undefined ? `  ·  created ${formatAge(it.createdAgeSeconds)}` : ''
+      out.push(`  ${it.id.padEnd(idW)}  ${where}${it.title}  ·  ${age}${created}${wt}`)
       for (const l of detailLines(it, m.defaultBranch)) out.push(`  ${' '.repeat(idW)}  ${l}`)
     }
   }

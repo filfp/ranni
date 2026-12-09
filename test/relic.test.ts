@@ -26,6 +26,17 @@ describe('parseSearch', () => {
     const { items } = parseSearch(searchJson([{ id: 'W-1', path: 'a.md', metadata: { waiting: 'Which?' } }]))
     expect(items[0].waiting).toBe('Which?')
   })
+  test('reads created only when it holds a date', () => {
+    const { items } = parseSearch(
+      searchJson([
+        { id: 'W-1', path: 'a.md', metadata: { created: '2026-12-08T14:32:05Z' } },
+        { id: 'W-2', path: 'b.md', metadata: { created: 'yesterday' } },
+        { id: 'W-3', path: 'c.md', metadata: { created: 42 } },
+        { id: 'W-4', path: 'd.md' },
+      ]),
+    )
+    expect(items.map(i => i.created)).toEqual(['2026-12-08T14:32:05Z', undefined, undefined, undefined])
+  })
 })
 
 describe('projects', () => {

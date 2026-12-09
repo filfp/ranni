@@ -170,6 +170,18 @@ describe('buildStatus with gh', () => {
     expect(m.notes).toEqual([])
   })
 
+  test('shows the age of an item that carries created, and nothing for one without', async () => {
+    const run = fakeRunner(baseReplies([item(1, { metadata: { id: 'WORK-01', created: '2026-06-07T12:00:00Z' } }), item(4)], []))
+    const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
+    const byId = Object.fromEntries(m.items.map(i => [i.id, i]))
+    expect(byId['WORK-01']).toMatchObject({ created: '2026-06-07T12:00:00Z', createdAgeSeconds: 3 * 86400 })
+    expect(byId['WORK-04']!.created).toBeUndefined()
+    expect(byId['WORK-04']!.createdAgeSeconds).toBeUndefined()
+    const text = renderHuman(m)
+    expect(text).toContain('Item 1  ·  -  ·  created 3d')
+    expect(text).toMatch(/Item 4 {2}· {2}-\n/)
+  })
+
   test('sorts by last activity within a label, newest first', async () => {
     const run = fakeRunner(baseReplies([item(2), item(3)], []))
     const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
