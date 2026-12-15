@@ -264,6 +264,56 @@ describe('federated evidence per member root', () => {
   })
 })
 
+describe('evidence from the root repository\'s submodules', () => {
+  const refs = (dflt: string, branch?: string) =>
+    [`refs/heads/${dflt}\tm1\t2026-06-01T00:00:00+00:00\t`, ...(branch ? [`refs/heads/${branch}\tb\t2026-06-08T12:00:00+00:00\t`] : [])].join('\n')
+  function setup(checkedOut: boolean) {
+    const root = mkdtempSync(join(tmpdir(), 'ranni-sub-'))
+    writeFileSync(join(root, '.gitmodules'), '[submodule "backend"]\n\tpath = apps/backend\n')
+    const sub = join(root, 'apps/backend')
+    const prsOf = (cwd?: string) => (cwd === sub ? [pr({ number: 408, title: 'fix: versions', headRefName: 'ticket/WORK-01-versions', baseRefName: 'master', state: 'MERGED' }), pr({ number: 9, title: 'Do WORK-02', state: 'OPEN', baseRefName: 'master' })] : [])
+    const run = fakeRunner({
+      'relic search': ok(searchJson([item(1), item(2), item(3)] as any)),
+      'git config --file .gitmodules': (_a, cwd) => (cwd === root ? ok('submodule.backend.path apps/backend\n') : fail('', 1)),
+      'git rev-parse --show-toplevel': (_a, cwd) => (cwd === sub && checkedOut ? ok(sub + '\n') : ok(root + '\n')),
+      'git for-each-ref --format': (_a, cwd) => ok(cwd === sub ? refs('master', 'ticket/WORK-03-x') : refs('main')),
+      'git log': ok(''),
+      'gh repo view': (_a, cwd) => ok(JSON.stringify({ nameWithOwner: cwd === sub ? 'o/backend' : 'o/mono', defaultBranchRef: { name: cwd === sub ? 'master' : 'main' } })),
+      'gh pr list --state open': (_a, cwd) => ok(JSON.stringify(prsOf(cwd).filter((p: any) => p.state === 'OPEN'))),
+      'gh pr list --state all': (_a, cwd) => ok(JSON.stringify(prsOf(cwd).map(light))),
+      'gh api graphql': ok(JSON.stringify({ data: { repository: {} } })),
+    })
+    return { root, run }
+  }
+
+  test('a root item counts pull requests and branches in a checked-out submodule; merged by its own default branch', async () => {
+    const { root, run } = setup(true)
+    try {
+      const m = await buildStatus({ run, now: NOW, cwd: root, projectRoot: root }, { kind: 'work', ids: [] })
+      const by = Object.fromEntries(m.items.map(i => [i.id, i]))
+      expect(by['WORK-01'].label).toBe('ready-to-close')
+      expect(by['WORK-01'].pullRequests.map(p => p.number)).toEqual([408])
+      expect(by['WORK-02'].label).toBe('in-review')
+      expect(by['WORK-03'].label).toBe('in-flight')
+      expect(by['WORK-03'].branches.map(b => b.name)).toEqual(['ticket/WORK-03-x'])
+      expect(m.untracked).toEqual([])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('a submodule that is not checked out is skipped with a note', async () => {
+    const { root, run } = setup(false)
+    try {
+      const m = await buildStatus({ run, now: NOW, cwd: root, projectRoot: root }, { kind: 'work', ids: [] })
+      expect(m.items.find(i => i.id === 'WORK-01')!.label).toBe('not-started')
+      expect(m.notes.join(' ')).toContain('Submodule apps/backend is not checked out')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('gh missing fallback', () => {
   test('shows Git evidence only and says what is missing', async () => {
     const run = fakeRunner(baseReplies([item(2), item(3), item(4)], null))
