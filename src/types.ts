@@ -100,7 +100,10 @@ export interface PullRequestStack {
 export interface Evidence {
   git: GitEvidence
   pullRequests: PullRequestEvidence[]
-  /** Branch fully merged into the default branch counts as merged. */
+  /**
+   * Merged without the item's own Git host saying so: a branch or trailer commit on the default branch when the
+   * host is unavailable, or a pull request merged into the default branch of another repository status read.
+   */
   mergedByGit: boolean
 }
 

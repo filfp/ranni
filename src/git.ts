@@ -33,6 +33,19 @@ export async function repoToplevel(run: Runner, cwd: string): Promise<string | u
   return top || undefined
 }
 
+/**
+ * The submodule folders a repository declares in its `.gitmodules`, relative to its top level. Read from the
+ * committed file, so a submodule that was never checked out is listed too; the caller checks for a repository.
+ */
+export async function submodulePaths(run: Runner, top: string): Promise<string[]> {
+  const res = await run('git', ['config', '--file', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$'], { cwd: top })
+  if (res.code !== 0) return []
+  return res.stdout
+    .split('\n')
+    .map(l => l.trim().split(/\s+/).slice(1).join(' '))
+    .filter(p => !!p && !p.startsWith('/') && !p.split('/').includes('..'))
+}
+
 const NO_GIT: RepoGit = { available: false, refs: [], trailers: [] }
 
 /** One for-each-ref read and one log read. Both are bounded by the repository's own size. */

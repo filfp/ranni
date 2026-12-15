@@ -209,6 +209,11 @@
       is missing. There, a branch or a <code>Work:</code> trailer commit on the default
       branch stands in for a merged pull request, so deleting a merged branch keeps the
       item ready to close. In a federation, each member is read against its own repository.
+      The root repository's submodules (its <code>.gitmodules</code>) are read too, each as its
+      own repository; one that is not checked out is skipped with a note. Identities are
+      unique, so an item's evidence is gathered in every repository status read, its own first:
+      work on an item in the root corpus often lands in a submodule (a backend kept inside the
+      monorepo). Each repository judges "merged" against its own default branch.
       "Merged" is measured against the repository's default branch, as the Git host or
       <code>origin/HEAD</code> reports it, with no configuration.
     </p>

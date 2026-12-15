@@ -1,8 +1,8 @@
-import { realpathSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { derive } from './derive'
+import { existsSync, realpathSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { derive, isMergedPr } from './derive'
 import { RanniError } from './errors'
-import { gitEvidenceFor, markMerged, readMerged, readRepoGit, repoToplevel } from './git'
+import { gitEvidenceFor, markMerged, readMerged, readRepoGit, repoToplevel, submodulePaths } from './git'
 import type { HostRead } from './host'
 import type { RepoGit } from './git'
 import { prsFor, readHost, readOpenDetails, untrackedPrs } from './host'
@@ -175,10 +175,12 @@ export async function buildStatus(deps: Deps, options: StatusOptions): Promise<S
   const repos = new Map<string, Promise<RepoCtx>>()
   const repoOf = new Map<string, RepoCtx>()
   let rootCtx: RepoCtx
+  let rootTopFound: string | undefined
   if (projects) {
     const realRoot = realpathOr(root)
     const dirs = [realRoot, ...projects.map(p => (p.root === '.' ? realRoot : resolve(realRoot, p.root)))]
     const tops = await Promise.all(dirs.map(d => repoToplevel(run, d)))
+    rootTopFound = tops[0]
     // Started in order (the first claims a repository shared by several members), awaited together.
     const loaded = await Promise.all(dirs.map((d, i) => loadRepo(deps, tops[i] ?? d, opts.kind, repos, true, prefetch)))
     rootCtx = loaded[0]!
@@ -192,6 +194,22 @@ export async function buildStatus(deps: Deps, options: StatusOptions): Promise<S
     }
   }
   const ctxFor = (it: WorkItem) => repoOf.get((it.project ?? []).join('\0')) ?? rootCtx
+
+  // The root repository's submodules are read too: work on an item often lands in one (a backend kept as a
+  // submodule of the monorepo whose corpus holds the item). One that is not checked out is skipped with a note.
+  // Only a repository whose top level has a .gitmodules is asked, so the common case costs no Git call.
+  const rootTop = rootCtx.git.available ? (rootTopFound ?? root) : undefined
+  if (rootTop && existsSync(join(rootTop, '.gitmodules'))) {
+    for (const path of await submodulePaths(run, rootTop)) {
+      const dir = resolve(rootTop, path)
+      const top = await repoToplevel(run, dir)
+      if (!top || realpathOr(top) !== realpathOr(dir)) {
+        notes.push(`Submodule ${path} is not checked out, so its Git and Git host evidence is missing.`)
+        continue
+      }
+      await loadRepo(deps, dir, opts.kind, repos, true)
+    }
+  }
 
   const key = trailerKey(opts.kind)
   const defaultBranch = rootCtx.defaultBranch
@@ -216,7 +234,7 @@ export async function buildStatus(deps: Deps, options: StatusOptions): Promise<S
       for (const it of all) {
         for (const p of prsFor(ctx.host.pullRequests, it.id, key)) {
           claimed.add(p.number)
-          if (ctxFor(it) === ctx && p.state === 'OPEN') matchedOpen.set(p.number, p)
+          if (p.state === 'OPEN') matchedOpen.set(p.number, p)
         }
       }
       const loose = wanted.length === 0 ? untrackedPrs(ctx.host.pullRequests, claimed) : []
@@ -242,14 +260,22 @@ export async function buildStatus(deps: Deps, options: StatusOptions): Promise<S
 
   const derived = new Map<WorkItem, { ev: Evidence; label: Label; last?: string }>()
   for (const it of all) {
-    const { git: repoGit, host } = ctxFor(it)
-    const gitEv = repoGit.available ? gitEvidenceFor(repoGit, it.id) : { branches: [], commits: [] }
-    const prs: PullRequestEvidence[] = host.available ? prsFor(host.pullRequests, it.id, key) : []
-    const ev: Evidence = {
-      git: gitEv,
-      pullRequests: prs,
-      mergedByGit: !host.available && (gitEv.branches.some(b => b.merged === true) || gitEv.commits.some(c => c.merged === true)),
+    // The item's own repository first, then every other one status read (members, submodules): identities are
+    // unique, so evidence naming the item counts wherever it is. Each repository judges "merged" by its own default branch.
+    const own = ctxFor(it)
+    const gitEv: Evidence['git'] = { branches: [], commits: [] }
+    const prs: PullRequestEvidence[] = []
+    let mergedByGit = false
+    for (const ctx of [own, ...loadedRepos.filter(c => c !== own)]) {
+      const g = ctx.git.available ? gitEvidenceFor(ctx.git, it.id) : { branches: [], commits: [] }
+      gitEv.branches.push(...g.branches)
+      gitEv.commits.push(...g.commits)
+      const mine = ctx.host.available ? prsFor(ctx.host.pullRequests, it.id, key) : []
+      prs.push(...mine)
+      if (!ctx.host.available && (g.branches.some(b => b.merged === true) || g.commits.some(c => c.merged === true))) mergedByGit = true
+      if (ctx !== own && mine.some(p => isMergedPr(p, ctx.defaultBranch))) mergedByGit = true
     }
+    const ev: Evidence = { git: gitEv, pullRequests: prs, mergedByGit }
     const d = derive(it, ev, ctxFor(it).defaultBranch)
     derived.set(it, { ev, label: d.label, last: d.lastActivity })
   }
