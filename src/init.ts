@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { isMap, parseDocument } from 'yaml'
 import { RanniError } from './errors'
 import { DEFAULT_KIND, idPrefix, KIND_KEY, LEGACY_KIND, RANNI_DOC, RANNI_DOC_ID, trailerKey, validateKind } from './kind'
-import { findProjectRoot } from './project'
+import { declaredKindEntry, findProjectRoot } from './project'
 
 
 const norm = (p: string) => posix.normalize(p).replace(/\/+$/, '')
@@ -28,12 +28,16 @@ export interface WorkRoot {
 
 /** Picks the root for the work kind from the roots already declared. Pure. */
 export function chooseWorkRoot(
-  topology: { specs?: unknown; shared?: unknown; records?: Record<string, unknown> },
+  topology: { specs?: unknown; shared?: unknown; records?: Record<string, unknown> | null; journal?: Record<string, unknown> | null },
   kind: string = DEFAULT_KIND,
+  zone: 'records' | 'journal' = 'records',
 ): WorkRoot {
-  const records = Object.values(topology.records ?? {}).filter((v): v is string => typeof v === 'string').map(norm)
+  const roots = (m: Record<string, unknown> | null | undefined) =>
+    Object.values(m ?? {}).filter((v): v is string => typeof v === 'string').map(norm)
+  // Siblings are looked up in the map the kind will join; every root of both maps is taken.
+  const records = roots(topology[zone])
   const taken = new Set(
-    [topology.specs, topology.shared, ...records].filter((v): v is string => typeof v === 'string').map(norm),
+    [topology.specs, topology.shared, ...roots(topology.records), ...roots(topology.journal)].filter((v): v is string => typeof v === 'string').map(norm),
   )
   let candidate: string
   let why: string
@@ -75,13 +79,15 @@ export function addWorkKind(source: string, kind: string = DEFAULT_KIND): YamlEd
   const topology = doc.get('topology', true)
   if (!isMap(topology)) throw new RanniError('relic.yaml has no topology map. Run `relic verify` to see what Relic expects.')
   const records = topology.get('records', true)
-  if (isMap(records) && records.has(kind)) {
-    const existing = records.get(kind)
-    return { text: source, changed: false, workRoot: String(existing) }
+  const journal = topology.get('journal', true)
+  for (const map of [records, journal]) {
+    if (isMap(map) && map.has(kind)) return { text: source, changed: false, workRoot: String(map.get(kind)) }
   }
-  const plain = doc.toJS() as { topology: { specs?: unknown; shared?: unknown; records?: Record<string, unknown> } }
-  const { path, why } = chooseWorkRoot(plain.topology, kind)
-  if (isMap(records)) records.set(kind, path)
+  const plain = doc.toJS() as { topology: { specs?: unknown; shared?: unknown; records?: Record<string, unknown>; journal?: Record<string, unknown> } }
+  // A project that already declares a journal map gets the kind there; otherwise in records.
+  const target = isMap(journal) ? journal : records
+  const { path, why } = chooseWorkRoot(plain.topology, kind, isMap(journal) ? 'journal' : 'records')
+  if (isMap(target)) target.set(kind, path)
   else topology.set('records', doc.createNode({ [kind]: path }))
   return { text: doc.toString({ lineWidth: 0 }), changed: true, workRoot: path, why }
 }
@@ -142,10 +148,14 @@ export function ranniDocFor(kind: string, existing: string | undefined): string 
  * Which kind init declares: the option, else the one ranni.md names, else the legacy work
  * kind when relic.yaml already declares it, else the default. Pure.
  */
-export function chooseKind(option: string | undefined, docKind: string | undefined, records: Record<string, unknown> | undefined): string {
+export function chooseKind(
+  option: string | undefined,
+  docKind: string | undefined,
+  topology: { records?: Record<string, unknown> | null; journal?: Record<string, unknown> | null } | undefined,
+): string {
   if (option) return validateKind(option)
   if (docKind) return validateKind(docKind)
-  if (records && Object.hasOwn(records, LEGACY_KIND)) return LEGACY_KIND
+  if (declaredKindEntry(topology, LEGACY_KIND).declared) return LEGACY_KIND
   return DEFAULT_KIND
 }
 
@@ -267,7 +277,7 @@ export function runInit(cwd: string, io: Io, template = templateDir(), kindOptio
   }
   const yamlPath = join(root, 'relic.yaml')
   const yamlText = readFileSync(yamlPath, 'utf8')
-  const topology = (parseDocument(yamlText).toJS() as { topology?: { shared?: unknown; records?: Record<string, unknown> } } | null)
+  const topology = (parseDocument(yamlText).toJS() as { topology?: { shared?: unknown; records?: Record<string, unknown>; journal?: Record<string, unknown> } } | null)
     ?.topology
   if (typeof topology?.shared !== 'string' || !topology.shared.trim()) {
     io.err('ranni: relic.yaml declares no topology.shared, where ranni.md lives. Run `relic verify` to see what Relic expects.\n')
@@ -276,7 +286,7 @@ export function runInit(cwd: string, io: Io, template = templateDir(), kindOptio
   const docRel = posix.join(norm(topology.shared), RANNI_DOC)
   const docPath = join(root, docRel)
   const docBefore = existsSync(docPath) ? readFileSync(docPath, 'utf8') : undefined
-  const kind = chooseKind(kindOption, docBefore === undefined ? undefined : kindFromDoc(docBefore), topology.records)
+  const kind = chooseKind(kindOption, docBefore === undefined ? undefined : kindFromDoc(docBefore), topology)
   const edit = addWorkKind(yamlText, kind)
   const docAfter = ranniDocFor(kind, docBefore)
   // Every path init writes, replaces or deletes must stay inside the project, symbolic links

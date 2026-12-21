@@ -18,32 +18,50 @@ export function findProjectRoot(from: string): string | undefined {
   }
 }
 
+type Topology = { records?: unknown; journal?: unknown }
+
+const asMap = (v: unknown): Record<string, unknown> | undefined =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined
+
 /**
- * Whether relic.yaml at the root declares the record kind. Undefined when the file cannot
- * be read or parsed: the caller then says nothing rather than guess.
+ * The folder entry for a record kind, from `topology.records` or `topology.journal`, whichever
+ * declares it (a kind is in one or the other). Either map may be missing or null.
+ */
+export function declaredKindEntry(topology: Topology | null | undefined, kind: string): { declared: boolean; value: unknown } {
+  for (const zone of [topology?.records, topology?.journal]) {
+    const map = asMap(zone)
+    if (map && Object.hasOwn(map, kind)) return { declared: true, value: map[kind] }
+  }
+  return { declared: false, value: undefined }
+}
+
+/**
+ * Whether relic.yaml at the root declares the record kind under `topology.records` or
+ * `topology.journal`. Undefined when the file cannot be read or parsed: the caller then says
+ * nothing rather than guess.
  */
 export function declaresRecordKind(root: string, kind: string): boolean | undefined {
   try {
-    const doc = parse(readFileSync(join(root, 'relic.yaml'), 'utf8')) as { topology?: { records?: unknown } } | null
-    const records = doc?.topology?.records
-    return !!records && typeof records === 'object' && Object.hasOwn(records, kind)
+    const doc = parse(readFileSync(join(root, 'relic.yaml'), 'utf8')) as { topology?: Topology } | null
+    return declaredKindEntry(doc?.topology, kind).declared
   } catch {
     return undefined
   }
 }
 
 /**
- * The folder relic.yaml declares for a record kind, relative to the project root, or undefined
- * when it declares none. Throws on a path that would leave the project.
+ * The folder relic.yaml declares for a record kind (in `topology.records` or `topology.journal`),
+ * relative to the project root, or undefined when it declares none. Throws on a path that would
+ * leave the project.
  */
 export function recordKindRoot(root: string, kind: string): string | undefined {
-  let doc: { topology?: { records?: Record<string, unknown> } } | null
+  let doc: { topology?: Topology } | null
   try {
     doc = parse(readFileSync(join(root, 'relic.yaml'), 'utf8'))
   } catch {
     return undefined
   }
-  const v = doc?.topology?.records?.[kind]
+  const v = declaredKindEntry(doc?.topology, kind).value
   if (typeof v !== 'string' || !v.trim()) return undefined
   const rel = v.trim().replace(/^\.\/+/, '').replace(/\/+$/, '')
   if (rel.startsWith('/') || /^[A-Za-z]:/.test(rel) || rel.split(/[\\/]/).includes('..')) {
