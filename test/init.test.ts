@@ -66,6 +66,31 @@ describe('addWorkKind', () => {
     expect(chooseWorkRoot({ records: { a: 'notes' } }).path).toBe('ticket')
     expect(chooseWorkRoot({ records: { a: '.relic/records/requirements/functional' } }).path).toBe('.relic/records/ticket')
   })
+  test('adds the kind to journal when the project already declares a journal map', () => {
+    const src = 'topology:\n  specs: s\n  shared: sh\n  records:\n    adr: .relic/records/decisions\n  journal:\n    log: .relic/journal/log\n'
+    const r = addWorkKind(src)
+    expect(r.changed).toBe(true)
+    expect(r.text).toBe(src + '    ticket: .relic/journal/ticket\n')
+    expect(r.workRoot).toBe('.relic/journal/ticket')
+    expect(r.text).not.toContain('records:\n    adr: .relic/records/decisions\n    ticket')
+  })
+  test('adds to journal when records is absent but journal exists; an empty journal map counts', () => {
+    const r = addWorkKind('topology:\n  specs: s\n  shared: sh\n  journal: {}\n')
+    expect(r.text).toContain('ticket: .relic/records/ticket')
+    expect(r.text).not.toContain('records:')
+  })
+  test('never adds a kind that either map already declares', () => {
+    const inJournal = 'topology:\n  specs: s\n  shared: sh\n  records:\n    adr: a\n  journal:\n    ticket: j/ticket\n'
+    const r = addWorkKind(inJournal)
+    expect(r.changed).toBe(false)
+    expect(r.text).toBe(inJournal)
+    expect(r.workRoot).toBe('j/ticket')
+    expect(addWorkKind(inJournal.replace('ticket: j/ticket', 'log: j/log').replace('adr: a', 'ticket: r/ticket')).changed).toBe(false)
+  })
+  test('a null journal is treated as no journal map', () => {
+    const r = addWorkKind('topology:\n  specs: s\n  shared: sh\n  journal:\n')
+    expect(r.text).toContain('records:\n    ticket: .relic/records/ticket')
+  })
   test('rejects invalid YAML or a missing topology', () => {
     expect(() => addWorkKind('topology: [')).toThrow(/not valid YAML/)
     expect(() => addWorkKind('foo: 1\n')).toThrow(/no topology/)
@@ -177,10 +202,11 @@ describe('runInit stays inside the project', () => {
 
 describe('the work kind and ranni.md', () => {
   test('chooseKind: option, then ranni.md, then a declared legacy work kind, then ticket', () => {
-    expect(chooseKind('task', 'ticket', { work: 'w' })).toBe('task')
-    expect(chooseKind(undefined, 'issue', { work: 'w' })).toBe('issue')
-    expect(chooseKind(undefined, undefined, { work: 'w' })).toBe('work')
-    expect(chooseKind(undefined, undefined, { adr: 'a' })).toBe('ticket')
+    expect(chooseKind('task', 'ticket', { records: { work: 'w' } })).toBe('task')
+    expect(chooseKind(undefined, 'issue', { records: { work: 'w' } })).toBe('issue')
+    expect(chooseKind(undefined, undefined, { records: { work: 'w' } })).toBe('work')
+    expect(chooseKind(undefined, undefined, { records: { adr: 'a' } })).toBe('ticket')
+    expect(chooseKind(undefined, undefined, { records: null, journal: { work: 'w' } })).toBe('work')
     expect(() => chooseKind('Ticket', undefined, undefined)).toThrow(/not a valid record kind/)
     expect(() => chooseKind('shared', undefined, undefined)).toThrow(/reserved/)
   })
@@ -221,6 +247,21 @@ describe('the work kind and ranni.md', () => {
     expect(runInit(d, i)).toBe(0)
     expect(o.out).toContain('already declares the "work" record kind')
     expect(kindFromDoc(readFileSync(join(d, '.relic/shared/ranni.md'), 'utf8'))).toBe('work')
+  })
+
+  test('runInit adds the kind to journal when the project has one', () => {
+    const d = project('topology:\n  specs: .relic/specs\n  shared: .relic/shared\n  journal:\n    log: .relic/journal/log\n')
+    const { o, io: i } = io()
+    expect(runInit(d, i)).toBe(0)
+    const yaml = readFileSync(join(d, 'relic.yaml'), 'utf8')
+    expect(yaml).toContain('journal:\n    log: .relic/journal/log\n    ticket: .relic/journal/ticket')
+    expect(yaml).not.toContain('records:')
+    expect(existsSync(join(d, '.relic/journal/ticket'))).toBe(true)
+    expect(o.out).toContain('declared the "ticket" record kind at .relic/journal/ticket')
+    const again = io()
+    expect(runInit(d, again.io)).toBe(0)
+    expect(again.o.out).toContain('already declares the "ticket" record kind at .relic/journal/ticket')
+    expect(readFileSync(join(d, 'relic.yaml'), 'utf8')).toBe(yaml)
   })
 
   test('refuses a relic.yaml without topology.shared and changes nothing', () => {

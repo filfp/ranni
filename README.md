@@ -34,7 +34,7 @@ ranni init [--kind <kind>]
 ```
 
 Idempotent. It requires an existing `relic.yaml` (it never creates one). It declares the work
-kind in `topology.records` if it is not declared yet (comments and formatting are kept), names
+kind if neither `topology.records` nor `topology.journal` declares it yet (in `journal` when the project already has that map, else in `records`; comments and formatting are kept), names
 it in the shared document `<shared>/ranni.md` (`id: SHARED-ranni`, `ranni-kind: <kind>`), and
 installs the Ranni skill next to every installed Relic skill (`<dot-dir>/skills/ranni/`).
 

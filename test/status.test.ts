@@ -399,6 +399,11 @@ describe('undeclared work kind', () => {
     expect(renderHuman(m)).toContain('Run `ranni init')
   })
 
+  test('stays quiet when the kind is declared under journal, even with no records map', async () => {
+    const m = await withYaml('topology:\n  specs: .relic/specs\n  journal:\n    work: .relic/journal/work\n')
+    expect(m.notes.join(' ')).not.toContain('declares no')
+  })
+
   test('stays quiet when the kind is declared but has no items', async () => {
     const m = await withYaml('topology:\n  specs: .relic/specs\n  records:\n    work: .relic/records/work\n')
     expect(m.notes.join(' ')).not.toContain('declares no')
