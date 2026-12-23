@@ -111,13 +111,10 @@ export async function runCommitMsg(run: Runner, cwd: string, file: string): Prom
     if (refers) return
 
     // The settings keep our line as `Refs: #12`. The user's own configured trailers are theirs, and are
-    // added as they asked. So are their separators, after ours, which is the one written: without them their
-    // trailers would not be read as such, and ours would start a block of its own.
-    const separators = await run('git', ['config', '--get', 'trailer.separators'], { cwd })
-    const theirs = separators.code === 0 ? separators.stdout.replace(/\r?\n$/, '').replaceAll(':', '') : ''
+    // added as they asked. Their separators are left out: with them Git would rewrite the user's own lines.
     // --no-divider: a `---` line in a message does not end it.
     await run('git', [
-      '-c', `trailer.separators=:${theirs}`, '-c', 'trailer.refs.key=Refs',
+      '-c', 'trailer.separators=:', '-c', 'trailer.refs.key=Refs',
       'interpret-trailers', '--in-place', '--no-divider', '--if-exists', 'addIfDifferent', '--trailer', `Refs: #${number}`, path,
     ], { cwd })
   } catch {
