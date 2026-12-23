@@ -267,7 +267,8 @@ describe('runInit changes nothing when something is wrong', () => {
       symlinkSync('gone', join(dir, '.claude/skills/ranni/references/old.md'))
     }, /\.claude\/skills\/ranni\/references\/old\.md is a broken symbolic link/))
 
-  test('a file error during the writes says what was already done', async () => {
+  // Root writes into a read-only folder all the same.
+  test.skipIf(process.getuid?.() === 0)('a file error during the writes says what was already done', async () => {
     const { dir, init } = await setup()
     mkdirSync(join(dir, '.github/workflows'), { recursive: true })
     chmodSync(join(dir, '.github/workflows'), 0o555)

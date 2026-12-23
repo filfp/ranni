@@ -50,8 +50,8 @@ export async function readSubmodules(
   if (!existsSync(join(top, '.gitmodules'))) return { present, missing }
   // With -z each record is the key, a line break and the value, so a name with a space reads right.
   const res = await run('git', ['config', '-z', '--file', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$'], { cwd: top })
-  // 1 is no match.
-  if (res.code === 1) return { present, missing }
+  // 1 is no match, unless Git says what went wrong.
+  if (res.code === 1 && !res.stderr.trim()) return { present, missing }
   if (res.code !== 0) return { present, missing, reason: `git could not read .gitmodules (${firstLine(res.stderr)})` }
   const paths = res.stdout
     .split('\0')

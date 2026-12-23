@@ -13,7 +13,7 @@ export const LABEL_TEXT: Record<Label, string> = {
 }
 
 export interface BranchEvidence {
-  /** Short name, for example work/WORK-042-push or origin/work/WORK-042-push. */
+  /** Short name, for example issue/42-push or origin/issue/42-push. */
   name: string
   remote: boolean
   tip: string
@@ -46,7 +46,7 @@ export interface PullRequestEvidence {
   /** Undefined when threads were not fetched or the fetch failed. */
   unresolvedThreads?: number
   /**
-   * The GitHub stack this open pull request belongs to, when the host reports one: the pull
+   * The stack this open pull request belongs to, when the host reports one: the pull
    * requests at lower positions land before it. Evidence only; Ranni computes no blocking.
    */
   stack?: PullRequestStack

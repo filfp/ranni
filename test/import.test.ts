@@ -47,6 +47,7 @@ describe('parseLines', () => {
       JSON.stringify({ origin: 'https://example.com/i/\ud800', title: 'x' }),
       JSON.stringify({ origin: 'https://example.com/i/\udc00x', title: 'x' }),
       JSON.stringify({ origin: 'https://example.com/i/🚀', title: 'x' }),
+      JSON.stringify({ origin: 'https://example.com/i/6', title: 'x', waiting: ' \u200b\n\u200b ' }),
     ].join('\n')
     expect(parseLines(input)).toEqual([
       { line: 1, item: { origin: 'https://example.com/i/1', title: 'One', body: 'b' }, ignored: ['extra'] },
@@ -61,6 +62,7 @@ describe('parseLines', () => {
       { line: 11, error: 'origin must be an absolute URI with no whitespace' },
       ...[12, 13, 14, 15].map(line => ({ line, error: 'origin must hold no control character and no lone surrogate' })),
       { line: 16, item: { origin: 'https://example.com/i/🚀', title: 'x' }, ignored: [] },
+      { line: 17, error: 'waiting must be a non-empty question' },
     ])
   })
 })

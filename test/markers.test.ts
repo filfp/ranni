@@ -54,3 +54,9 @@ test('200,000 hostile characters return quickly', () => {
   }
   expect(performance.now() - start).toBeLessThan(1500)
 })
+
+test('the newest question is told by its time, not by how the time is written', () => {
+  const at = (body: string, createdAt: string) => ({ ...c(`${WAITING_MARKER}\n${body}`, 1), createdAt })
+  // 09:00Z is after 10:00+02:00, which is 08:00Z.
+  expect(questionOf([at('Newer?', '2026-01-01T09:00:00Z'), at('Older?', '2026-01-01T10:00:00+02:00')])).toBe('Newer?')
+})

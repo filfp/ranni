@@ -77,13 +77,25 @@ describe('the board', () => {
     expect(text).toContain('o/r · 6 items · default branch main')
     expect(text).toContain('Waiting on you (1)\n  #1  Issue 1')
     expect(text).toContain('? Which database?')
-    expect(text).toContain('PR #11 merged')
+    expect(text).toContain('PR #11 merged, does not say it completes this')
     expect(text).toContain('PR #12 changes requested · 2 unresolved threads · 1 failing check')
     expect(text).toContain('Landing (1)')
     expect(text).toContain('PR #13 via dev')
     expect(text).toContain('1 branch')
     expect(text).toContain('→ #3 in review')
     expect(text).not.toContain('from outside')
+  })
+
+  test('a landed pull request says so only when it does not complete the issue', async () => {
+    const host = fakeHost({
+      issues: [issue(1)],
+      pullRequests: [pr(2, { title: 'Part (#1)', ...merged }), pr(3, { body: 'Closes #1', ...merged })],
+    })
+    const m = await buildStatus(deps(host), [])
+    expect(m.items[0]!.label).toBe('ready-to-close')
+    const lines = renderHuman(m).split('\n').map(l => l.trim())
+    expect(lines).toContain('PR #2 merged, does not say it completes this')
+    expect(lines).toContain('PR #3 merged')
   })
 
   test('a doubtful landing puts the item under landing and asks to check by hand', async () => {

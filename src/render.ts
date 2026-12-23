@@ -68,7 +68,9 @@ function detailLines(it: ItemStatus, defaultBranch: string): string[] {
   for (const p of it.pullRequests) {
     if (p.landing === 'doubt') lines.push(`${prName(p)} via ${p.baseRef} · check by hand`)
     else if (it.label === 'landing' && p.landing === 'merged') lines.push(`${prName(p)} via ${p.baseRef}`)
-    else if (it.label === 'ready-to-close' && p.landing === 'landed') lines.push(`${prName(p)} merged`)
+    else if (it.label === 'ready-to-close' && p.landing === 'landed') {
+      lines.push(`${prName(p)} merged${p.closes ? '' : ', does not say it completes this'}`)
+    }
   }
   if (it.label === 'in-flight') {
     const parts: string[] = []

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { tiedIssues, tiesTo } from '../src/evidence'
+import { tiedIssues } from '../src/evidence'
 import type { HostPullRequest, RepoRef } from '../src/host/types'
 import type { RefContext } from '../src/refs'
 
@@ -38,16 +38,13 @@ describe('tiedIssues', () => {
       .toEqual([{ number: 2, closes: false }, { number: 3, closes: false }]))
 })
 
-describe('tiesTo', () => {
-  test('only the pull requests tied to the issue, saying whether each closes it', () => {
-    const closing = pr({ number: 4, body: 'Closes #12' })
-    const part = pr({ number: 5, head: 'issue/12-x' })
-    expect(tiesTo(12, root, [closing, pr({ number: 6, body: 'Closes #13' }), part], rootCtx))
-      .toEqual([{ pr: closing, closes: true }, { pr: part, closes: false }])
+describe('a closing keyword', () => {
+  test('is what tells a completing pull request from a part', () => {
+    expect(tiedIssues(pr({ number: 4, body: 'Closes #12' }), root, rootCtx)).toEqual([{ number: 12, closes: true }])
+    expect(tiedIssues(pr({ number: 5, head: 'issue/12-x' }), root, rootCtx)).toEqual([{ number: 12, closes: false }])
   })
-  test('ties across repositories', () => {
-    const p = pr({ number: 4, body: 'Closes o/root#12' })
-    expect(tiesTo(12, root, [p], submoduleCtx)).toEqual([{ pr: p, closes: true }])
-    expect(tiesTo(12, root, [pr({ number: 5, body: 'Closes #12' })], submoduleCtx)).toEqual([])
+  test('ties across repositories only when home is named', () => {
+    expect(tiedIssues(pr({ number: 4, body: 'Closes o/root#12' }), root, submoduleCtx)).toEqual([{ number: 12, closes: true }])
+    expect(tiedIssues(pr({ number: 5, body: 'Closes #12' }), root, submoduleCtx)).toEqual([])
   })
 })

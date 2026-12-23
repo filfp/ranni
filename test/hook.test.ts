@@ -157,6 +157,14 @@ describe('commit-msg hook', () => {
     expect(await message(r)).toBe('work\n\nRefs: #12')
   })
 
+  test("keeps the user's trailers in the block under their separators", async () => {
+    const r = await hooked()
+    await git(r.run, r.dir, 'config', 'trailer.separators', ':=')
+    await commit(r.run, r.dir, 'work\n\nBug=12')
+    // One block. Git writes every trailer it reads with the first separator, which is ours.
+    expect(await message(r)).toBe('work\n\nBug: 12\nRefs: #12')
+  })
+
   test('runs no ssh for an SSH origin, and still knows the repository', async () => {
     const tools = tempDir()
     const used = join(tools, 'used')

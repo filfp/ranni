@@ -58,7 +58,7 @@ export function questionOf(comments: HostComment[]): string | undefined {
   for (const { body, trusted, createdAt } of comments) {
     if (!trusted) continue
     const { waiting, rest } = readMarkers(body)
-    if (waiting && (!newest || createdAt >= newest.createdAt)) newest = { createdAt, rest }
+    if (waiting && (!newest || Date.parse(createdAt) >= Date.parse(newest.createdAt))) newest = { createdAt, rest }
   }
   return newest?.rest.replaceAll(INVISIBLE, '').split('\n').find(line => line.trim())?.trim()
 }

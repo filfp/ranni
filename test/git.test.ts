@@ -116,6 +116,16 @@ describe('real git repository', () => {
     expect(broken.reason).toStartWith('git could not read .gitmodules (')
   })
 
+  test('exit 1 means no submodule only when Git says nothing', async () => {
+    const top = temp('ranni-quiet-')
+    writeFileSync(join(top, '.gitmodules'), '')
+    const answering = (stderr: string) => async () => ({ code: 1, stdout: '', stderr, missing: false })
+    expect(await readSubmodules(answering(''), top)).toEqual({ present: [], missing: [] })
+    expect(await readSubmodules(answering('fatal: unable to read config file\nmore\n'), top)).toEqual({
+      present: [], missing: [], reason: 'git could not read .gitmodules (fatal: unable to read config file)',
+    })
+  })
+
   test('splits declared submodules by whether each folder is its own checkout', async () => {
     const top = temp('ranni-subs-')
     git(top, 'init', '-q')

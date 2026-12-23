@@ -53,11 +53,11 @@ export function parseLines(input: string): ParsedLine[] {
     if (UNFIT.test(o.origin)) return out.push({ line, error: 'origin must hold no control character and no lone surrogate' })
     if (typeof o.title !== 'string' || !oneLine(o.title)) return out.push({ line, error: 'title must be non-empty text' })
     if (o.body !== undefined && typeof o.body !== 'string') return out.push({ line, error: 'body must be text' })
-    if (o.waiting !== undefined && (typeof o.waiting !== 'string' || !oneLine(o.waiting))) {
+    if (o.waiting !== undefined && (typeof o.waiting !== 'string' || !oneLine(o.waiting.replaceAll(INVISIBLE, '')))) {
       return out.push({ line, error: 'waiting must be a non-empty question' })
     }
     if (o.into !== undefined && (typeof o.into !== 'string' || !/^\S+$/.test(o.into.trim()))) {
-      return out.push({ line, error: 'into must be a work item identity' })
+      return out.push({ line, error: 'into must be an issue id, such as #123' })
     }
     const into = typeof o.into === 'string' ? o.into.trim() : undefined
     const ignored = Object.keys(o).filter(k => !KNOWN.has(k))
@@ -78,7 +78,7 @@ export function parseLines(input: string): ParsedLine[] {
   return out
 }
 
-/** A file-name slug of the title; empty when nothing readable is left. */
+/** The title as a part of a branch name; empty when nothing readable is left. */
 export function slugOf(title: string): string {
   const s = title
     .normalize('NFKD')

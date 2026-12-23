@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { main } from '../src/cli'
-import { tiesTo } from '../src/evidence'
+import { tiedIssues } from '../src/evidence'
 import { HostError, type HostComment, type HostIssue, type HostPullRequest, type HostService } from '../src/host/types'
 import type { Landing } from '../src/landing'
 import { NOTE_MARKER, WAITING_MARKER } from '../src/markers'
@@ -37,7 +37,8 @@ describe('judge', () => {
   })
   const landed = (n: number, at: string | undefined = day(3)): [number, Landing] => [n, { state: 'landed', at, via: [n] }]
   const ties = (...prs: HostPullRequest[]) =>
-    tiesTo(1, repo, prs, { repo, issueUrl: fakeHost().issueUrl })
+    prs.flatMap(pr =>
+      tiedIssues(pr, repo, { repo, issueUrl: fakeHost().issueUrl }).filter(t => t.number === 1).map(({ closes }) => ({ pr, closes })))
   const closes = (n: number, extra: object = {}) => full(n, { body: 'Closes #1', ...extra })
   const refs = (n: number, extra: object = {}) => full(n, { body: 'Refs #1', ...extra })
   const verdict = (prs: HostPullRequest[], landings: [number, Landing][], extra: Partial<HostIssue> = {}, elsewhere: string[] = []) =>
@@ -140,7 +141,7 @@ describe('answerTo', () => {
     ['one with a Ranni marker', comment(`${NOTE_MARKER}\nThe first.`, 4)],
     ['an empty one', comment(' \n ', 4)],
     ["a bot's", comment('This issue is stale.', 4, { authorIsBot: true })],
-    ["a stranger's newer question and a reply after it", comment(`${WAITING_MARKER}\nSure?`, 4, { trusted: false })],
+    ["a stranger's newer question alone", comment(`${WAITING_MARKER}\nSure?`, 4, { trusted: false })],
   ])('%s does not', (_, reply) => {
     expect(answerTo([reply, question])).toBeUndefined()
   })

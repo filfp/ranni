@@ -39,9 +39,3 @@ export function tiedIssues(pr: HostPullRequest, home: RepoRef, source: RefContex
 
   return [...ties].map(([number, closes]) => ({ number, closes }))
 }
-
-/** Pull requests of `source` tied to an issue of `home`. Built on `tiedIssues`. */
-export function tiesTo(issue: number, home: RepoRef, prs: HostPullRequest[], source: RefContext): Tie[] {
-  return prs.flatMap(pr =>
-    tiedIssues(pr, home, source).filter(t => t.number === issue).map(({ closes }) => ({ pr, closes })))
-}

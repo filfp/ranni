@@ -159,6 +159,18 @@ Know these limits:
 - The workflow usually cannot read submodules. There an issue can close while a submodule's pull
   request for it is still open.
 
+## Limits
+
+- A pull request from an intermediate branch into the default branch, such as `development` into
+  `main`, names no issue of its own, so `check` needs the label `no-issue` on it.
+- An open pull request from anyone that names an issue holds that issue's closing until it is closed
+  or merged.
+- A comment written with an app's or a bot's token, such as a question asked from a workflow, counts
+  only if the host reports its author as part of the team, or as the same user. A bot's comment is
+  never an answer.
+- When an outsider's comment opens with the waiting marker, no reply after it counts as an answer.
+  `ranni resume` is the way out.
+
 ## Import
 
 ```bash
