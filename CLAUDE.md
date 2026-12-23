@@ -35,8 +35,8 @@ relic verify        # this repo keeps its specs in Relic
 - `src/host/resolve.ts`: remote URL to repository, and the provider registry
 - `src/host/github.ts`, `src/host/github-queries.ts`: the GitHub provider; GraphQL text and node mapping
 - `src/refs.ts`, `src/markers.ts`: issue references and `ranni:` markers in text; pure
-- `src/evidence.ts`: which pull requests are tied to an issue
-- `src/landing.ts`: whether merged work reached the default branch; `landingOf` and `carriedBy` are pure
+- `src/evidence.ts`: which pull requests are tied to which issues; pure
+- `src/landing.ts`: whether merged work reached the default branch; pure, except `readLandings`
 - `src/derive.ts`: pure label derivation; keep it free of I/O
 - `src/status.ts`: orchestration of one `status` read; `src/render.ts`: human board; `src/git.ts`: Git evidence
 - `src/item.ts`: `show`, `new`, `note`, `wait`, `resume`, `close`

@@ -57,7 +57,7 @@ Every open issue of the root repository is a work item; there is no opt-in label
 
 ### References
 
-A PR is **tied** to an issue by its branch (`issue/123…`), `#123` in its title, a `Refs` line in its body, or a closing keyword. It **completes** the issue only through a closing keyword in its body: `close[sd]`, `fix[es|ed]`, `resolve[sd]`, optional colon, then `#123`, `owner/repo#123` or the issue's URL. That is GitHub's own rule, where each issue needs its own keyword. Commits use the same words as trailers.
+A PR is **tied** to an issue by its branch (`issue/123…`), `#123` in its title, a `Refs` line in its body, or a closing keyword. It **completes** the issue only through a closing keyword in its body: `close[sd]`, `fix[es|ed]`, `resolve[sd]`, optional colon, then `#123`, `owner/repo#123` or the issue's URL. That is GitHub's own rule, where each issue needs its own keyword. Commits use the same words as trailers. Nothing inside code or an HTML comment counts.
 
 ### Landing
 
@@ -65,7 +65,7 @@ Work has landed when it is on the default branch. GitHub ignores closing keyword
 
 1. The PR was merged into the default branch: landed.
 2. Its merge commit is reachable from the default branch: landed. This covers merge commits and merges made without a PR.
-3. Otherwise, follow merged PRs in time order: PR into `development`, then `development` into the default branch. If a PR on that path was squashed or rebased, landed (commits were rewritten, so rule 2 could not see it). If none was, the history was changed by hand: **doubt**.
+3. Otherwise, follow merged PRs in time order: PR into `development`, then `development` into the default branch. The PRs on that path carried the work. If one of these carriers was squashed or rebased, landed (it rewrote the commits, so rule 2 could not see them). If none was, the history was changed by hand: **doubt**. The work's own PR never counts here, however it was merged.
 4. No path: merged, not landed.
 
 ### Labels, first that applies
@@ -94,13 +94,14 @@ Still judgment, so still the agent's or the developer's: splitting work, writing
 
 **The hook** never blocks a commit. It does nothing on a branch without an issue or when the message already refers to it. An existing hook, or a hooks manager (`core.hooksPath`), is never overwritten: Ranni prints the line to add.
 
-**The check** fails a pull request that names no issue, names only issues that are closed or do not exist, or names one that is `waiting`. Bots pass, and so does the label `no-issue`. It blocks merging only if the developer makes it a required check on the host.
+**The check** fails a pull request that names no issue, names only issues that are closed or do not exist, or names one that is `waiting`. To name an issue is to be tied to it (branch, title, `Refs` line or closing keyword). Bots pass, and so does the label `no-issue`. It blocks merging only if the developer makes it a required check on the host. A check that failed for `waiting` must be run again after the answer: the answer changes the issue, not the pull request.
 
-**An answer** is a trusted comment written after the question and without a Ranni marker. Agents often write with the developer's own account, so every comment Ranni writes carries a marker (`ranni:note` for notes), which tells the two apart.
+**An answer** is a trusted comment written after the question and without a Ranni marker. Agents often write with the developer's own account, so every comment Ranni writes opens with a marker, with no exception, which tells the two apart. The comments of `ranni close` and of an `into` line open with `ranni:note`. A note written by hand must open with `<!-- ranni:note -->` too, or it reads as an answer.
 
 ### Import
 
 - `into` naming an issue opened from outside (untrusted author) is `invalid`: its markers cannot count, so the added origin would never be found and every run would attach the line again.
+- `into` is safe to repeat. Its comment opens with the note marker, then the origin's marker line. Before any write: a body with no room for the new marker makes the line `invalid` with `into: #12 has no room for another origin`; and when a trusted comment already opens with that origin's marker, only the body's marker is added.
 - A line with `waiting`: the label is made to exist first, the issue is created already carrying it, then the question comment is posted. If that comment fails, the line is `failed` and names the created issue; status shows it waiting with no question.
 
 ### Closing
@@ -109,12 +110,12 @@ Still judgment, so still the agent's or the developer's: splitting work, writing
 - `ranni reconcile` closes what the host missed.
 - `ranni close` is for work with no PR. It is a person's decision, never an agent's.
 
-`reconcile` closes an open issue when at least one PR completes it, every PR completing it landed, and none of the warnings below applies. It closes first and then comments with the proving PRs, so a failure cannot repeat the comment every day. It never closes in these cases, and warns:
+`reconcile` closes an open issue when at least one merged PR completes it, every completing PR that was not closed without merging landed, and none of the warnings below applies. It closes first and then comments with the proving PRs, so a failure cannot repeat the comment every day. It never closes in these cases, and warns:
 
 | Code | Case |
 |---|---|
 | `reopened` | Reopened after the work landed, or at an unknown landing time |
-| `open-pr` | A tied PR is still open |
+| `open-pr` | A tied PR is still open, in the root repository or a submodule |
 | `partial` | Some completing PRs landed, others did not |
 | `no-keyword` | Tied PRs landed, none says it completes the issue |
 | `edited-after-merge` | The completing PR's body was edited after its merge |
@@ -122,6 +123,8 @@ Still judgment, so still the agent's or the developer's: splitting work, writing
 | `waiting` | The issue still asks a question nobody answered |
 | `closed-unmerged` | Its only PRs were closed without merging |
 | `closed-with-open-pr` | The issue is closed and an open PR still says it completes it |
+
+From submodules, `reconcile` reads the open PRs, only for `open-pr`. A submodule it cannot read gives a note and does not stop a close: a workflow's token usually cannot read other private repositories, so there an issue can close while a submodule's PR for it is still open.
 
 Ranni does not schedule it. `ranni init` writes a workflow that runs it on every push to the default branch, on a reply to a waiting issue, and daily, and runs `check` on pull requests; `--no-workflow` leaves it out. Any other caller may run both commands too.
 
@@ -157,7 +160,8 @@ Bitbucket, Gitea and Forgejo follow the same path. None is written in this plan.
 | `src/host/resolve.ts` | Remote URL to repository, provider registry |
 | `src/host/github.ts`, `github-queries.ts` | GitHub provider; GraphQL text and node mapping |
 | `src/refs.ts`, `src/markers.ts` | References and markers in text. Pure |
-| `src/landing.ts`, `src/derive.ts` | Landing and labels. Pure |
+| `src/evidence.ts` | Which PRs are tied to which issues. Pure |
+| `src/landing.ts`, `src/derive.ts` | Landing and labels. Pure, except `readLandings` |
 | `src/status.ts`, `src/render.ts`, `src/git.ts` | The board |
 | `src/item.ts` | `show`, `new`, `note`, `wait`, `resume`, `close` |
 | `src/flow.ts`, `src/hook.ts`, `src/check.ts` | `start` and `submit`; the commit hook; the pull request check |
@@ -445,7 +449,9 @@ export async function readLandings(host: HostService, prs: HostPullRequest[], al
 
 // src/evidence.ts
 export interface Tie { pr: HostPullRequest; closes: boolean }
-/** Pull requests of `source` tied to an issue of `home`. */
+/** The issues of `home` that a pull request of `source` is tied to: branch, title, `Refs` line, closing keyword. Pure. */
+export function tiedIssues(pr: HostPullRequest, home: RepoRef, source: RefContext): { number: number; closes: boolean }[]
+/** Pull requests of `source` tied to an issue of `home`. Built on `tiedIssues`. */
 export function tiesTo(issue: number, home: RepoRef, prs: HostPullRequest[], source: RefContext): Tie[]
 ```
 
@@ -463,6 +469,10 @@ test('carried by a squash', () =>
   expect(landingOf(small, [small, up({ rewritten: true })], 'main', false).state).toBe('landed'))
 test('a merge that should contain it but does not is a doubt', () =>
   expect(landingOf(small, [small, up()], 'main', false).state).toBe('doubt'))
+test('how the work itself was merged proves nothing about its carriers', () => {
+  const squashed = pr({ number: 1, base: 'dev', mergedAt: d(1), mergeCommit: 'a', rewritten: true })
+  expect(landingOf(squashed, [squashed, up()], 'main', false).state).toBe('doubt')
+})
 test('an unanswered reachability check with no squash is a doubt', () =>
   expect(landingOf(small, [small, up()], 'main', undefined).state).toBe('doubt'))
 test('reached the branch with no PR', () =>
@@ -476,6 +486,11 @@ test('two intermediate branches', () => {
 })
 test('a fork branch with the same name carries nothing', () =>
   expect(carriedBy(small, [small, up({ sameRepo: false })], 'main')).toBeUndefined())
+test('every way to tie, one entry per issue', () => {
+  const p = pr({ number: 4, head: 'issue/1-x', title: 'Fix #2', body: 'Refs: #3\nCloses #1\ndepends on #9' })
+  expect(tiedIssues(p, root, rootCtx).sort((a, b) => a.number - b.number))
+    .toEqual([{ number: 1, closes: true }, { number: 2, closes: false }, { number: 3, closes: false }])
+})
 test('ties across repositories', () => {
   const p = pr({ number: 4, body: 'Closes o/root#12' })
   expect(tiesTo(12, root, [p], submoduleCtx)).toEqual([{ pr: p, closes: true }])
@@ -565,7 +580,7 @@ Agents and other programs write through these, so nothing outside Ranni depends 
 | `ranni note <id>` | Adds a comment from standard input, opened by the note marker |
 | `ranni wait <id> <question>` | Comments marker, question and standard input's details, then adds the label |
 | `ranni resume <id>` | Comments standard input when given, with the note marker, then removes the label |
-| `ranni close <id> [--not-planned]` | Closes; comments standard input when given |
+| `ranni close <id> [--not-planned]` | Closes; comments standard input when given, with the note marker |
 
 - [ ] **Step 1: Write the failing tests:**
   - `wait` writes `<!-- ranni:waiting -->\nQuestion?\n\nDetails`, with the comment before the label in `host.writes`, and `ensureLabel` before `addLabel`.
@@ -573,6 +588,7 @@ Agents and other programs write through these, so nothing outside Ranni depends 
   - A question with a line break becomes one line; an empty one fails before any write.
   - `note` with no input fails with `ranni note needs text on standard input.` and writes nothing.
   - `resume` on an issue without the label succeeds. `close` on a closed issue reports `#12 is already closed.`, status 0, no write.
+  - The comment of `close` opens with `<!-- ranni:note -->`, as do those of `note` and `resume`.
   - `show` puts `(from outside)` beside untrusted text.
 - [ ] **Step 2:** Run them. Expected: FAIL.
 - [ ] **Step 3:** Implement. Text over `limits.body` fails with the limit and the length; the agent's own words are never cut.
@@ -584,7 +600,7 @@ Agents and other programs write through these, so nothing outside Ranni depends 
 **Files:** Create `src/flow.ts`, `src/hook.ts`, `src/check.ts`. Modify `src/cli.ts`. Test: `test/flow.test.ts`, `test/hook.test.ts`, `test/check.test.ts`.
 
 **Interfaces:**
-- Consumes: `Deps`, `HostService`, `parseId`, `branchIssue`, `declaredRefs`, `WAITING_LABEL`; `slugOf` (`src/import.ts`)
+- Consumes: `Deps`, `HostService`, `parseId`, `branchIssue`, `declaredRefs`, `tiedIssues`, `questionOf`, `WAITING_LABEL`; `slugOf` (`src/import.ts`)
 - Produces:
 
 ```ts
@@ -607,9 +623,9 @@ export function checkPullRequest(pr: HostPullRequest & { labels: string[] }, iss
   - `submit` pushes with `git push -u origin <branch>`, then creates a PR whose body ends in `Closes #12`, or `Refs #12` with `--part`. The base defaults to the default branch and the title to the issue's.
   - `submit` on a waiting issue fails with the same message as `start`, before pushing.
   - `submit` with an open PR for the branch creates none: it adds the missing line to that PR's body and keeps the rest. A failed push opens no PR. On a branch with no issue it fails with `This branch names no issue. Run \`ranni start <id>\`.`
-  - `checkPullRequest`: passes for `Closes #12` and for a branch `issue/12-x` with #12 open; fails for no issue, only closed or unknown issues, and a waiting one, each with its reason; passes for a bot and for `no-issue`.
+  - `checkPullRequest`: passes for `Closes #12`, for a branch `issue/12-x`, and for a title `Push (#12)` alone, each with #12 open; fails for no issue, only closed or unknown issues, and a waiting one, each with its reason; passes for a bot and for `no-issue`.
 - [ ] **Step 2:** Run the three files. Expected: FAIL.
-- [ ] **Step 3:** Implement. The hook file is `#!/bin/sh` and `command -v ranni >/dev/null 2>&1 && ranni hook commit-msg "$1" || true`, in the folder from `git rev-parse --git-path hooks`. `runCommitMsg` uses `git interpret-trailers --in-place --if-exists addIfDifferent --trailer "Refs: #12"`, makes no network call and never exits non-zero. `ranni check --pr <n>` exits 1 on a failure. It takes only the PR's number from the caller, and reads the PR's text from the host.
+- [ ] **Step 3:** Implement. The hook file is `#!/bin/sh` and `command -v ranni >/dev/null 2>&1 && ranni hook commit-msg "$1" || true`, in the folder from `git rev-parse --git-path hooks`. `runCommitMsg` uses `git interpret-trailers --in-place --if-exists addIfDifferent --trailer "Refs: #12"`, makes no network call and never exits non-zero. `ranni check --pr <n>` exits 1 on a failure. `checkPullRequest` finds the issues with `tiedIssues`. The command takes only the PR's number from the caller, and reads the PR's text from the host.
 - [ ] **Step 4:** Run `bun test && bun run typecheck`. Expected: PASS.
 - [ ] **Step 5:** Commit: `feat: start, submit, the commit hook and the pull request check`.
 
@@ -618,7 +634,7 @@ export function checkPullRequest(pr: HostPullRequest & { labels: string[] }, iss
 **Files:** Modify `src/import.ts`, `src/cli.ts`. Delete `src/relic.ts`, `src/worktree.ts` and their tests. Test: rewrite `test/import.test.ts`.
 
 **Interfaces:**
-- Consumes: `HostService`, markers, `WAITING_LABEL`; `parseLines` and `fenced`, unchanged
+- Consumes: `HostService`, markers (`NOTE_MARKER` included), `WAITING_LABEL`; `parseLines` and `fenced`, unchanged
 - Produces: `issueBody(item: ImportItem, limit: number): string`; `runImport(deps: Deps, options: { dryRun: boolean }, input: string): Promise<ImportModel>`; `formatVersion: 2`; results `created | attached | skipped` with `id`, `url` and `origin`, `invalid` with `reason`, and the new `failed` with `origin` and `reason`
 
 - [ ] **Step 1: Write the failing tests:**
@@ -626,11 +642,12 @@ export function checkPullRequest(pr: HostPullRequest & { labels: string[] }, iss
   - When that comment fails, the line is `failed`, its reason names the created issue, and the issue keeps the label.
   - An origin on a trusted open issue is `skipped`; the same marker on an untrusted issue, or lower in a body, is not a match.
   - A 70,000-character text gives a body within 65,536 whose fence is closed and which ends with `Cut at the host's size limit. The full text is at the origin.`; a 300-character title is cut to 256 with `…`.
-  - `into` adds a comment `Also from: <title>` with the fenced text, then puts the marker at the top of the body, in that order. A closed or unknown target is `invalid`. So is one with an untrusted author, with the reason `into: #12 was opened from outside; import the line as its own item`. None of them writes.
+  - `into` adds a comment `<!-- ranni:note -->\n<!-- ranni:origin URI -->\n\nAlso from: <title>\n\n` plus the fenced text, then puts the marker at the top of the body, in that order. On a `waiting` issue, the comment is not an answer: `readMarkers(comment).byRanni` is true. A closed or unknown target is `invalid`. So is one with an untrusted author, with the reason `into: #12 was opened from outside; import the line as its own item`; and one whose body plus the marker would exceed `limits.body`, with `into: #12 has no room for another origin`. None of them writes.
+  - With `failOn` failing `updateBody` once: the line is `failed`; the same input again adds the marker and no second comment, and says `attached`. An untrusted comment opening with the same marker does not count as already added.
   - With `failOn` giving `rate-limit` at the third `createIssue`: two `created`, the rest `failed`, no further call, exit status 1; the same input again skips the two and creates the rest.
   - Two lines with one origin create one issue. `--dry-run` makes no write.
 - [ ] **Step 2:** Run them. Expected: FAIL.
-- [ ] **Step 3:** Implement, one write at a time. `rate-limit`, `auth` and `network` stop the run; any other `HostError` fails only its line. Measure the finished body against the limit, since the fence can grow.
+- [ ] **Step 3:** Implement, one write at a time. For `into`, check the target and the room for the marker, then read the target's comments, all before the first write. `rate-limit`, `auth` and `network` stop the run; any other `HostError` fails only its line. Measure the finished body against the limit, since the fence can grow.
 - [ ] **Step 4:** Run `bun test && bun run typecheck`. Expected: PASS.
 - [ ] **Step 5:** Commit: `feat(import)!: import creates issues`.
 
@@ -639,7 +656,7 @@ export function checkPullRequest(pr: HostPullRequest & { labels: string[] }, iss
 **Files:** Create `src/reconcile.ts`. Modify `src/cli.ts`. Test: `test/reconcile.test.ts`.
 
 **Interfaces:**
-- Consumes: `HostService`, `tiesTo`, `readLandings`, `RECONCILE_MARKER`
+- Consumes: `Deps` (`connect` for each submodule), `HostService`, `tiesTo`, `readLandings`, `RECONCILE_MARKER`; `submodulePaths` (`src/git.ts`)
 - Produces:
 
 ```ts
@@ -673,10 +690,13 @@ export async function runReconcile(deps: Deps, o: { dryRun: boolean }): Promise<
   - `answerTo`: a trusted reply after the question answers it; an untrusted one, one before the question, and one with a Ranni marker do not. With no marked question there is no answer.
   - An answered issue loses the label, is in `answered`, and is judged in the same run as not waiting.
   - A second run on the same host makes no write. `--dry-run` makes none and reports the same `closed`.
+  - An open PR in a submodule saying `Closes o/root#12` or `Refs o/root#12` gives `open-pr` for #12 and no close; the warning's `text` names it as `owner/repo#4`, and `prs` holds only root PRs. A merged one there changes nothing.
+  - A submodule whose host fails gives a note, and #12 still closes, exit status 0.
+  - A completing PR closed without merging, beside one that landed, does not stop the close.
   - One failing close is in `failed`, the others still close, exit status 1. Warnings alone exit 0.
   - `listPullRequests` receives `limit: 2000` and `since` equal to the oldest open issue's `createdAt`; `truncated` adds a note. With no open issues it still checks `closed-with-open-pr`.
 - [ ] **Step 2:** Run them. Expected: FAIL.
-- [ ] **Step 3:** Implement. `judge` checks in this order: `waiting`, `open-pr`, `closed-unmerged`, `no-keyword`, then over completing PRs `edited-after-merge`, `doubt`, `partial`, `reopened`. Only `closed-unmerged` looks at PRs closed without merging; elsewhere they are ignored. Bodies come from Task 4's read, never from commit messages. Reconcile covers PRs of the root repository; a submodule PR completing an issue is left to the host's own closing.
+- [ ] **Step 3:** Implement. `judge` checks in this order: `waiting`, `open-pr`, `closed-unmerged`, `no-keyword`, then over completing PRs `edited-after-merge`, `doubt`, `partial`, `reopened`. Only `closed-unmerged` looks at PRs closed without merging; elsewhere they are ignored. Bodies come from Task 4's read, never from commit messages. Only root PRs prove a landing; a submodule PR completing an issue is left to the host's own closing. From submodules, read only the open PRs (`since` set to now) and use them only for `open-pr`; a submodule that cannot be read is a note, never a failure.
 - [ ] **Step 4:** Run `bun test && bun run typecheck`. Expected: PASS.
 - [ ] **Step 5:** Commit: `feat: reconcile closes the issues whose work landed`.
 
@@ -710,7 +730,7 @@ export async function runReconcile(deps: Deps, o: { dryRun: boolean }): Promise<
   - leave a note at each natural stop: where it stopped, what was learned, the next step;
   - `--part` when the pull request does not finish the issue;
   - harvest durable knowledge into the project's docs before the finishing pull request.
-- [ ] **Step 5:** Rewrite the README: requirements without Relic, the commands, the executor contract, landing, reconcile, supported hosts. Remove the package's `yaml` dependency with `bun remove yaml`, and update its `description`. Remove `relic search` from `CONTRIBUTING.md` and the in-progress paragraph from `CLAUDE.md`.
+- [ ] **Step 5:** Rewrite the README: requirements without Relic, the commands, the executor contract, landing, reconcile, supported hosts. Remove the package's `yaml` dependency with `bun remove yaml`, and update its `description`. Remove `relic search` from `CONTRIBUTING.md` and the in-progress paragraph from `CLAUDE.md`, but keep its "Do not release it" sentence until the migration is ready. The README says that a check that failed for `waiting` must be run again after the answer, and that a note written by hand opens with `<!-- ranni:note -->`.
 - [ ] **Step 6:** Run `bun test && bun run typecheck && relic verify`, then `grep -rnE "relic|ranni-kind|TICKET-" src templates`. Expected: all pass, and the grep finds nothing.
 - [ ] **Step 7:** Commit: `feat(init)!: install for issues, with the reconcile and check workflow`.
 
@@ -725,7 +745,8 @@ Needs the developer's yes to create a private scratch repository; ask first.
 - [ ] **Step 5:** Merge `dev` into the default branch with a merge commit. Expected: the workflow closes #1 with its comment.
 - [ ] **Step 6:** Repeat with #2 and a squash. Expected: closed through the PR path.
 - [ ] **Step 7:** Reopen #1 and run `reconcile`. Expected: warning `reopened`, still open.
-- [ ] **Step 8:** Open the PR for `feat/issues`. Do not release.
+- [ ] **Step 8:** On a private scratch repository owned by an organization (ask for it too), have a member reply to a waiting issue. Expected: `reconcile`, running with the workflow's token, clears `waiting`. The host may show that token less about who is a member.
+- [ ] **Step 9:** Open the PR for `feat/issues`. Do not release.
 
 ---
 

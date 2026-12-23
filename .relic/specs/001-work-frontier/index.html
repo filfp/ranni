@@ -94,9 +94,9 @@
         <tr><th>Marker</th><th>Where</th><th>Meaning</th></tr>
       </thead>
       <tbody>
-        <tr><td><code>&lt;!-- ranni:origin &lt;uri&gt; --&gt;</code></td><td>Issue body, one line per origin</td><td>The item came from this address (<a href="../002-import/index.html">002-import</a>)</td></tr>
+        <tr><td><code>&lt;!-- ranni:origin &lt;uri&gt; --&gt;</code></td><td>Issue body, one line per origin; also the comment that <code>ranni import</code> adds for a line with <code>into</code></td><td>The item came from this address (<a href="../002-import/index.html">002-import</a>)</td></tr>
         <tr><td><code>&lt;!-- ranni:waiting --&gt;</code></td><td>Comment</td><td>The comment holds a question</td></tr>
-        <tr><td><code>&lt;!-- ranni:note --&gt;</code></td><td>Comment</td><td>The comment is a note written through Ranni</td></tr>
+        <tr><td><code>&lt;!-- ranni:note --&gt;</code></td><td>Comment</td><td>The comment is not an answer: a note, or text added by <code>ranni close</code>, <code>ranni resume</code> or <code>ranni import</code></td></tr>
         <tr><td><code>&lt;!-- ranni:reconcile --&gt;</code></td><td>Comment</td><td><code>ranni reconcile</code> closed the issue and says why</td></tr>
       </tbody>
     </table>
@@ -136,8 +136,9 @@
     <p>
       <strong>An answer</strong> is a trusted comment written after the question and without a
       Ranni marker. Agents often write with the developer's own account, so every comment
-      Ranni writes carries a marker (<code>ranni:note</code> for notes), which tells the two
-      apart. <code>ranni reconcile</code> removes the label when a trusted person answered;
+      Ranni writes opens with a marker, with no exception, which tells the two apart. A note
+      written by hand must open with <code>&lt;!-- ranni:note --&gt;</code> too, or it reads as
+      an answer. <code>ranni reconcile</code> removes the label when a trusted person answered;
       <code>ranni resume</code> removes it by hand.
     </p>
     <p>
@@ -167,7 +168,8 @@
     </p>
     <ul>
       <li>Commits use the same words as trailers, such as <code>Refs: #123</code> or <code>Closes: #123</code>.</li>
-      <li>A plain mention in the body, such as "depends on #124", is not evidence. Nothing inside code counts.</li>
+      <li>A plain mention in the body, such as "depends on #124", is not evidence.</li>
+      <li>Nothing inside code (fenced or inline) or inside an HTML comment counts.</li>
       <li>In a submodule, a bare <code>#123</code> or an <code>issue/123</code> branch means the submodule's own issue. Only a reference that names the root repository in full, such as <code>Closes owner/root#123</code>, ties work there to a root issue.</li>
     </ul>
   </section>
@@ -182,7 +184,7 @@
       <li>the branch is <code>issue/123-slug</code>;</li>
       <li>commits carry the trailer <code>Refs: #123</code>;</li>
       <li>the pull request's body says <code>Closes #123</code>, or <code>Refs #123</code> when it does not finish the issue;</li>
-      <li>a note is left on the issue at natural stopping points.</li>
+      <li>a note, a comment that opens with <code>&lt;!-- ranni:note --&gt;</code>, is left on the issue at natural stopping points.</li>
     </ul>
     <p>
       Any agent of any version, or a human, can satisfy this. There is no output block
@@ -214,13 +216,13 @@
       Still judgment, so still the agent's or the developer's: splitting work, writing the
       intent and the notes, wording a question, and what to harvest. Ranni runs no agent,
       stores no step and picks no next task. The commands are the short way, not a protocol: a
-      branch and a pull request made by hand that name the issue pass the same check.
+      branch and a pull request made by hand and tied to the issue pass the same check.
     </p>
     <dl>
       <dt>The hook</dt>
       <dd>It never blocks a commit and makes no network call. It does nothing on a branch without an issue or when the message already refers to it. An existing hook, or a hooks manager (<code>core.hooksPath</code>), is never overwritten: Ranni prints the line to add.</dd>
       <dt>The check</dt>
-      <dd><code>ranni check --pr &lt;n&gt;</code> fails a pull request that names no issue, names only issues that are closed or do not exist, or names one that is <code>waiting</code>. Bots pass, and so does the label <code>no-issue</code>. It reads the pull request's text from the host. It blocks merging only if the developer makes it a required check on the host.</dd>
+      <dd><code>ranni check --pr &lt;n&gt;</code> fails a pull request that names no issue, names only issues that are closed or do not exist, or names one that is <code>waiting</code>. To name an issue is to be <a href="#references">tied</a> to it: by branch, title, <code>Refs</code> line or closing keyword. Bots pass, and so does the label <code>no-issue</code>. It reads the pull request's text from the host. It blocks merging only if the developer makes it a required check on the host. An answer changes the issue, not the pull request, so a check that failed for <code>waiting</code> stays red until someone runs it again after the label is gone.</dd>
     </dl>
   </section>
 
@@ -313,7 +315,7 @@
     <ol>
       <li>The pull request was merged into the default branch: <strong>landed</strong>.</li>
       <li>Its merge commit is reachable from the default branch: <strong>landed</strong>. This covers merge commits and merges made without a pull request.</li>
-      <li>Otherwise, follow merged pull requests in time order: one into <code>development</code>, then <code>development</code> into the default branch. If a pull request on that path was squashed or rebased, <strong>landed</strong>: its commits were rewritten, so rule 2 could not see them. If none was, the history was changed by hand: <strong>doubt</strong>.</li>
+      <li>Otherwise, follow merged pull requests in time order: one into <code>development</code>, then <code>development</code> into the default branch. The pull requests on that path carried the work. If one of these carriers was squashed or rebased, <strong>landed</strong>: it rewrote the commits, so rule 2 could not see them. If none was, the history was changed by hand: <strong>doubt</strong>. How the work's own pull request was merged does not matter here, since rule 2 already looks for the commit that merge made.</li>
       <li>There is no path: <strong>merged, not landed</strong>.</li>
     </ol>
     <p>
@@ -334,8 +336,8 @@
     <p>
       <code>reconcile</code> first removes <code>waiting</code> from the issues a trusted person
       <a href="#waiting">answered</a>, and judges those as not waiting in the same run. Then it
-      closes an open issue when at least one pull request completes it, every pull request
-      completing it landed, and none of the warnings below applies. It closes first and then
+      closes an open issue when at least one merged pull request completes it, every completing
+      pull request that was not closed without merging landed, and none of the warnings below applies. It closes first and then
       comments with the proving pull requests, so a failure cannot repeat the comment every
       day. It never closes in these cases, and warns:
     </p>
@@ -345,7 +347,7 @@
       </thead>
       <tbody>
         <tr><td><code>reopened</code></td><td>Reopened after the work landed, or at an unknown landing time</td></tr>
-        <tr><td><code>open-pr</code></td><td>A tied pull request is still open</td></tr>
+        <tr><td><code>open-pr</code></td><td>A tied pull request is still open, in the root repository or a submodule</td></tr>
         <tr><td><code>partial</code></td><td>Some completing pull requests landed, others did not</td></tr>
         <tr><td><code>no-keyword</code></td><td>Tied pull requests landed, none says it completes the issue</td></tr>
         <tr><td><code>edited-after-merge</code></td><td>The completing pull request's body was edited after its merge</td></tr>
@@ -359,7 +361,9 @@
       <li>An open issue gets one warning, the first that applies in this order: <code>waiting</code>, <code>open-pr</code>, <code>closed-unmerged</code>, <code>no-keyword</code>, <code>edited-after-merge</code>, <code>doubt</code>, <code>partial</code>, <code>reopened</code>.</li>
       <li>An issue whose pull requests merged and have not landed yet gets neither a close nor a warning.</li>
       <li>Only <code>closed-unmerged</code> looks at pull requests closed without merging.</li>
-      <li>It covers pull requests of the root repository. An issue completed from a submodule is left to the host's own closing.</li>
+      <li>Only pull requests of the root repository prove that work landed. An issue completed from a submodule is left to the host's own closing.</li>
+      <li>From submodules it reads the open pull requests, only for the <code>open-pr</code> warning.</li>
+      <li>A submodule it cannot read gives a note and does not stop a close. This is common in the workflow, whose token usually cannot read other private repositories. There, an issue can close while a submodule's pull request for it is still open.</li>
       <li>Running it again changes nothing. <code>--dry-run</code> reports the same without writing.</li>
       <li>A close that fails is reported, the others still close, and the exit status is 1. Warnings alone exit 0.</li>
     </ul>
@@ -486,7 +490,7 @@
         </tr>
         <tr>
           <td><code>ranni close &lt;id&gt; [--not-planned]</code></td>
-          <td>Closes the issue, for a person; comments standard input when given.</td>
+          <td>Closes the issue, for a person. Adds standard input, when given, as a note.</td>
         </tr>
         <tr>
           <td><code>ranni start &lt;id&gt; [--from &lt;branch&gt;]</code></td>

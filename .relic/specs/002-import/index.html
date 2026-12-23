@@ -150,15 +150,26 @@ Reported by …
       call; Ranni only writes it down where the adapter said.
     </p>
     <pre><code>{"origin":"https://tracker.example.com/items/14","title":"Also fails on tags","body":"…","into":"#123"}</code></pre>
-    <p>Import does exactly two things, in this order:</p>
-    <ol>
-      <li>it adds a comment that carries the added text, headed <code>Also from: Also fails on tags</code>, with the source's text fenced as above;</li>
-      <li>it puts the new origin's marker line at the top of the issue's body. The rest of the body stays as it was.</li>
-    </ol>
+    <p>Import does exactly two things, in this order. First it adds a comment that carries the added text:</p>
+    <pre><code>&lt;!-- ranni:note --&gt;
+&lt;!-- ranni:origin https://tracker.example.com/items/14 --&gt;
+
+Also from: Also fails on tags
+
+```text
+…
+```</code></pre>
+    <p>
+      Then it puts the new origin's marker line at the top of the issue's body. The rest of the
+      body stays as it was.
+    </p>
     <ul>
       <li>An origin an open issue already carries is skipped, whether or not the line has <code>into</code>.</li>
       <li><code>into</code> naming an issue that is closed or does not exist makes the line invalid, and nothing is written.</li>
       <li><code>into</code> naming an issue opened from outside, by an author who is not trusted, is invalid too. For <code>#12</code> the reason is <code>into: #12 was opened from outside; import the line as its own item</code>. Its markers cannot count, so the added origin would never be found and every run would add the line again.</li>
+      <li>When the issue's body has no room for the marker within the host's limit, the line is invalid, with the reason <code>into: #12 has no room for another origin</code>. This is checked before any write.</li>
+      <li><strong>It is safe to repeat.</strong> Import reads the issue's comments first. When a trusted one already opens with that origin's marker, an earlier run stopped halfway: import adds no second comment, only the missing marker to the body.</li>
+      <li>The comment opens with <code>ranni:note</code>, so it never reads as the developer's answer. When the added text answers the issue's question, <code>waiting</code> stays until a person replies or <code>ranni resume</code> clears it.</li>
       <li><code>waiting</code> on a line with <code>into</code> is ignored and listed among the ignored fields: the issue's own question is the developer's and the agent's, and import does not overwrite it.</li>
       <li>The line reports <code>attached</code>. Several lines of one run may name the same issue; they are added in input order.</li>
       <li>In the comment's heading, characters Markdown would read as structure are escaped. The comment is data, like the Origin section. An agent folds what matters into a note, or proposes a change to the intent.</li>
@@ -232,7 +243,8 @@ Reported by …
       <li>A rate limit halfway: the created items are reported, the rest say <code>failed</code>, no further call is made, and the same input again creates only the rest.</li>
       <li>A text over the host's limit gives a body within it, with its fence closed and the notice at the end.</li>
       <li>A body with marker lines, headings, HTML, backtick runs, mentions or closing keywords ends up inside the fence, inert. A title with line separators ends up on one line.</li>
-      <li>A line with <code>into</code> adds the comment, then the marker, and leaves the rest of the body as it was. A target that is closed, unknown or opened from outside is invalid and nothing is written.</li>
+      <li>A line with <code>into</code> adds the comment, then the marker, and leaves the rest of the body as it was. A target that is closed, unknown, opened from outside or without room for the marker is invalid and nothing is written.</li>
+      <li>When adding the marker fails after the comment, the line is <code>failed</code>. The same input again adds the marker and no second comment.</li>
       <li>A line with <code>waiting</code> creates the issue with the label on it. When the question's comment fails, the line is <code>failed</code>, names the issue, and the issue stays <code>waiting</code>.</li>
       <li><code>waiting</code> on an <code>into</code> line is ignored and reported.</li>
       <li><code>--dry-run</code> makes no write.</li>
