@@ -199,49 +199,19 @@ export function branchIssue(branch: string): number | undefined {
   return Number.isSafeInteger(number) && number > 0 ? number : undefined
 }
 
-/** What may be a web address. It stops where Markdown's own syntax may take over. */
-const WEB_ADDRESS = /(?:https?:\/\/|www\.)[^\s<>()[\]`'"]+/gi
-/** The start of a real one: a host name of at least two labels, then its port, path, query or fragment. */
-const REAL_ADDRESS = /^(?:https?:\/\/|(?=www\.))[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?=$|[/?#])/i
-/** What a host or Ranni reads as a reference or a mention, up to where a space breaks it. */
-const REFERENCE = /#(?=\d)|@(?=\w)|\bGH-(?=\d)/gi
-const TRAILING = '.,;:!?*_~'
-
-const unseen = (text: string, pattern: RegExp) => text.replace(pattern, '$&\u200b')
+/** What a host or Ranni reads as a mention or a reference, up to where a space breaks it. */
+const LIVE = /@(?=[\p{L}\p{N}])|#(?=\d)|GH-(?=\d)/giu
 
 /**
- * Where an address of an issue or pull request of the host is broken, wherever it stands: owner, repository
- * and kind, or a longer path with `-` before the kind, then the number. No `:` in a path keeps this linear.
+ * Text by others, for a place a host reads, with what could act broken by an invisible space: every mention,
+ * every reference and every occurrence of the host's name, so that no address on the host is live. It has no
+ * exceptions, inside a web address too. `markup` rewrites the text first. Pure.
  */
-function hostAddresses(ctx: RefContext): RegExp {
-  const host = ctx.repo.host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const part = '[^/?#:\\s<>()\\[\\]`\'"]+/'
-  const path = `(?::\\d+)?/(?:(?:${part}){3}|(?:${part}){2,}-/${part})\\d+(?![a-z0-9-])`
-  return new RegExp(`(?<=https?):(?=//(?:www\\.)?${host}${path})|(?<=www)(?=\\.${host}${path})`, 'gi')
-}
-
-/** An address as it is, unless it holds a reference Ranni would read. */
-const inertAddress = (address: string, ctx: RefContext) =>
-  mentionedRefs(address, ctx).length ? unseen(address, REFERENCE) : address
-
-/**
- * Text by others, for a place a host reads: references, mentions and addresses of the host's issues and pull
- * requests are broken with an invisible space, and other web addresses stay whole. What only looks like an
- * address is plain text. `markup` rewrites what is not an address. Pure.
- */
-export function unlinked(text: string, ctx: RefContext, markup: (plain: string) => string = plain => plain): string {
-  const plain = (part: string) => unseen(markup(part), REFERENCE)
-  let out = ''
-  let from = 0
-  for (const match of text.matchAll(WEB_ADDRESS)) {
-    let end = match[0].length
-    // Punctuation that ends a sentence or emphasis is not part of the address.
-    while (end > 0 && TRAILING.includes(match[0][end - 1]!)) end--
-    const address = match[0].slice(0, end)
-    // Glued to a word, `@` or `#`, it is part of that and no address.
-    if (/[\w@#]/.test(text.charAt(match.index - 1)) || !REAL_ADDRESS.test(address)) continue
-    out += plain(text.slice(from, match.index)) + inertAddress(address, ctx)
-    from = match.index + end
-  }
-  return unseen(out + plain(text.slice(from)), hostAddresses(ctx))
+export function unlinked(text: string, repo: RepoRef, markup: (text: string) => string = same => same): string {
+  const host = new RegExp(repo.host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi')
+  // After the last dot, or after the first character of a name without one.
+  const at = repo.host.lastIndexOf('.') + 1 || 1
+  return markup(text)
+    .replace(LIVE, '$&\u200b')
+    .replace(host, name => `${name.slice(0, at)}\u200b${name.slice(at)}`)
 }

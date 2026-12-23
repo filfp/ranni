@@ -7,6 +7,7 @@ import { NOTE_MARKER, originMarker, questionOf, readMarkers, WAITING_MARKER } fr
 import { declaredRefs, mentionedRefs } from '../src/refs'
 import { fakeHost } from './fake-host'
 import { fakeRunner } from './fakes'
+import { githubFake, HOSTILE, LIVE } from './hostile'
 
 type Host = ReturnType<typeof fakeHost>
 
@@ -187,8 +188,9 @@ describe('a new issue', () => {
 
   test('a question keeps web addresses and breaks tags, images and addresses on the host', async () => {
     const host = fakeHost()
-    const whole = ['https://example.com/a_b?x=1&y=@z#3', 'www.example.com/GH-2', 'https://example.test/o/r/blob/main/2026/a.md']
+    const whole = ['https://example.com/a_b?x=1&y=2#top', 'http://a.b-c.io:8080/p', 'www.medium.com/bob']
     const broken = [
+      'https://example.com/a?y=@z#3', 'www.example.com/GH-2', 'https://medium.com/@bob', 'https://example.test/o/r/blob/main/a.md',
       'https://example.test/o/r/issues/3', 'https://example.test/o/r/pull/4', 'https://example.test/o/r/pull/4/files',
       'www.example.test/o/r/pull/4', 'https://example.com/?next=#3',
     ]
@@ -203,48 +205,59 @@ describe('a new issue', () => {
     expect(mentionedRefs(comment!.body, { repo: host.repo, issueUrl: host.issueUrl })).toEqual([])
   })
 
-  /** The title line of an `into` comment and the question of a new issue, both made of `text`. */
-  async function inTitleAndQuestion(text: string) {
-    const host = fakeHost({ issues: [{ number: 12 }] })
-    await run(host, jsonl({ origin: url(1), title: text, into: '#12' }, { origin: url(2), waiting: text }))
-    const [added] = await host.listComments(12)
-    const [asked] = await host.listComments(13)
-    return { host, lines: [added!.body.split('\n')[3]!.slice('Also from: '.length), asked!.body.split('\n')[1]!] }
+  /** The title line of an `into` comment and the question of a new issue, for every text, on GitHub's name. */
+  async function inTitleAndQuestion(texts: string[]) {
+    const host = githubFake({ issues: texts.map((_, i) => ({ number: i + 1 })) })
+    const m = await run(host, jsonl(
+      ...texts.map((title, i) => ({ origin: url(i), title, into: `#${i + 1}` })),
+      ...texts.map((waiting, i) => ({ origin: url(texts.length + i), waiting })),
+    ))
+    expect(m.results.map(r => r.outcome)).toEqual([...texts.map(() => 'attached' as const), ...texts.map(() => 'created' as const)])
+    const ctx = { repo: host.repo, issueUrl: host.issueUrl }
+    return Promise.all(texts.map(async (text, i) => {
+      const [added] = await host.listComments(i + 1)
+      const [asked] = await host.listComments(texts.length + i + 1)
+      const lines = [added!.body.split('\n')[3]!.slice('Also from: '.length), asked!.body.split('\n')[1]!]
+      return { text, lines, refs: [added!, asked!].flatMap(c => [...mentionedRefs(c.body, ctx), ...declaredRefs(c.body, ctx)]) }
+    }))
   }
 
-  test.each([
-    'https://@bob', 'www.@bob', 'xhttps://a.com/@bob', 'https://a_b.c/@bob', 'http://#3', 'https://GH-3',
-    '@https://a.com', 'https://a.com,@bob', 'https://localhost/@bob', 'xhttps://www.a.com/@bob', '_www.@bob',
-  ])('%p only looks like an address, so its reference is broken', async text => {
-    const { lines } = await inTitleAndQuestion(text)
-    for (const written of lines) {
-      for (const live of [/@(?=\w)/, /#\d/, /GH-\d/i]) expect(written).not.toMatch(live)
+  /** The written lines that still hold something live, with the text they came from. */
+  const stillLive = (written: Awaited<ReturnType<typeof inTitleAndQuestion>>) =>
+    written.filter(w => w.refs.length || w.lines.some(line => LIVE.some(live => live.test(line))))
+
+  test('no text that once got through is left live, in the title or the question', async () => {
+    expect(stillLive(await inTitleAndQuestion(HOSTILE))).toEqual([])
+  })
+
+  test('no random text is left live, in the title or the question', async () => {
+    const pieces = [
+      '@bob', '@', '#3', '#', '3', 'GH-3', 'gh-', 'https://', 'http://', 'www.', 'github.com', 'GitHub.COM', '/o/r/issues/3',
+      '/o/r/pull/4', '-', '"', 'é', 'closes ', 'fixes: ', 'Refs ', ' ', '.', '/', ':', '_', '*', '**', '~', '`', '```', '<', '>',
+      '!', '[', ']', '(', ')', '&', '&commat;', '&#x23;', ';', '\\', '<!--', '-->', 'a', 'o/r',
+    ]
+    let seed = 1
+    const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+    for (let batch = 0; batch < 15; batch++) {
+      const texts = Array.from({ length: 200 }, () => `x${Array.from({ length: 1 + next(8) }, () => pieces[next(pieces.length)]).join('')}`)
+      expect(stillLive(await inTitleAndQuestion(texts))).toEqual([])
+    }
+  }, 60_000)
+
+  test('an entity that would spell a reference or a mention stays text', async () => {
+    for (const { lines } of await inTitleAndQuestion(['&commat;bob', '&num;3', '&#x23;3', '&#64;bob'])) {
+      for (const line of lines) expect(line).not.toMatch(/(?<!\\)&#?\w+;/)
     }
   })
 
-  test.each([
-    'https://medium.com/@bob', 'http://a.b-c.io:8080?u=@bob', 'www.medium.com/@bob', '(https://medium.com/@bob).',
-  ])('%p is an address and stays whole', async text => {
-    const { lines } = await inTitleAndQuestion(text)
-    for (const written of lines) expect(written).toBe(text)
-  })
-
-  test.each([
-    'https://example.test/o/r/pull/4/commits/abc1',
-    'https://example.test/o/r/pull/4/files/abc1',
-    'https://example.test:443/o/r/pull/4',
-    'HTTPS://Example.TEST/o/r/pull/4',
-    'www.example.test:443/o/r/pull/4',
-    'https://example.test/g/s/p/-/merge_requests/4',
-    'xhttps://example.test/o/r/issues/3',
-    '_https://example.test/o/r/issues/3_',
-    'https://example.com/?u=https://example.test/o/r/issues/3',
-  ])('%p leads into the host and is broken', async text => {
-    const { host, lines } = await inTitleAndQuestion(text)
-    for (const written of lines) {
-      expect(written).not.toMatch(/(https?:\/\/|www\.)(www\.)?example\.test/i)
-      expect(mentionedRefs(written, { repo: host.repo, issueUrl: host.issueUrl })).toEqual([])
-    }
+  test.each(['#1', '@a', '<a', 'github.com ', 'q'])('a question of %p over the limit is cut, inert, and fits', async piece => {
+    const host = githubFake()
+    await run(host, jsonl({ origin: url(1), waiting: piece.repeat(70_000) }))
+    const [comment] = await host.listComments(1)
+    expect(comment!.body.length).toBeLessThanOrEqual(LIMIT)
+    expect(comment!.body.length).toBeGreaterThan(LIMIT - 20)
+    expect(comment!.body).toEndWith(`\n\n${CUT}`)
+    for (const live of [...LIVE, /<a/]) expect(comment!.body.slice(WAITING_MARKER.length)).not.toMatch(live)
   })
 
   test('makes the waiting label once per run', async () => {

@@ -7,6 +7,7 @@ import { branchFor } from '../src/flow'
 import { HostError } from '../src/host/types'
 import { WAITING_MARKER } from '../src/markers'
 import { fakeHost } from './fake-host'
+import { githubFake, HOSTILE, LIVE } from './hostile'
 import { cloneRepo, commit, git, gitRunner } from './repo'
 
 type Host = ReturnType<typeof fakeHost>
@@ -167,6 +168,18 @@ describe('submit', () => {
     expect(tiedIssues(pr!, host.repo, { repo: host.repo, issueUrl: host.issueUrl })).toEqual([{ number: 12, closes: true }])
     expect(pr!.title.replaceAll('\u200b', '')).toBe('Fix login, closes #3')
   })
+
+  test('no default title that once got through ties another issue', async () => {
+    const repo = await started()
+    for (const title of HOSTILE) {
+      const host = githubFake({ issues: [{ number: 12, title, trusted: false }] })
+      expect((await ranni(repo, host, ['submit'])).code).toBe(0)
+      const { pullRequests: [pr] } = await host.listPullRequests({ limit: 1 })
+      expect({ title, ties: tiedIssues(pr!, host.repo, { repo: host.repo, issueUrl: host.issueUrl }) })
+        .toEqual({ title, ties: [{ number: 12, closes: true }] })
+      for (const live of LIVE) expect(pr!.title).not.toMatch(live)
+    }
+  }, 60_000)
 
   test('a title the caller gives stays as it is', async () => {
     const repo = await started()

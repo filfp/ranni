@@ -119,7 +119,7 @@ export async function runSubmit(
     ? declares(existing.body) ? undefined : withLine(existing.body)
     : text.split('\n').at(-1) === line && declares(text) ? text : withLine(text)
   // An issue's title may be a stranger's: as the default it must tie no other issue.
-  const fallback = () => cutTitle(unlinked(issue.title, { repo: host.repo, issueUrl: host.issueUrl }), host.limits.title)
+  const fallback = () => cutTitle(unlinked(issue.title, host.repo), host.limits.title)
   const title = (o.title ?? fallback()).replace(/[\r\n]+/g, ' ').trim()
   if (!existing && (!title || title.length > host.limits.title)) {
     throw new RanniError(`The title must have between 1 and ${host.limits.title} characters.`)
