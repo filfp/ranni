@@ -199,30 +199,35 @@ export function branchIssue(branch: string): number | undefined {
   return Number.isSafeInteger(number) && number > 0 ? number : undefined
 }
 
-/** A web address. It stops where Markdown's own syntax may take over. */
-const WEB_ADDRESS = /(?:https?:\/\/|\bwww\.)[^\s<>()[\]`'"]+/gi
+/** What may be a web address. It stops where Markdown's own syntax may take over. */
+const WEB_ADDRESS = /(?:https?:\/\/|www\.)[^\s<>()[\]`'"]+/gi
+/** The start of a real one: a host name of at least two labels, then its port, path, query or fragment. */
+const REAL_ADDRESS = /^(?:https?:\/\/|(?=www\.))[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?=$|[/?#])/i
 /** What a host or Ranni reads as a reference or a mention, up to where a space breaks it. */
 const REFERENCE = /#(?=\d)|@(?=\w)|\bGH-(?=\d)/gi
 const TRAILING = '.,;:!?*_~'
 
 const unseen = (text: string, pattern: RegExp) => text.replace(pattern, '$&\u200b')
 
-/** An issue or pull request of the host: its issue address, or any address of a repository that ends in a number. */
-function onHost(address: string, ctx: RefContext): boolean {
+/**
+ * Where an address of an issue or pull request of the host is broken, wherever it stands: owner, repository
+ * and kind, or a longer path with `-` before the kind, then the number. No `:` in a path keeps this linear.
+ */
+function hostAddresses(ctx: RefContext): RegExp {
   const host = ctx.repo.host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const numbered = `^(?:https?://(?:www\\.)?|www\\.)${host}/(?:[^/?#]+/){3,}\\d+(?:/[a-z]+)?/?(?:[?#]|$)`
-  return new RegExp(ctx.issueUrl.source, 'i').test(address) || new RegExp(numbered, 'i').test(address)
+  const part = '[^/?#:\\s<>()\\[\\]`\'"]+/'
+  const path = `(?::\\d+)?/(?:(?:${part}){3}|(?:${part}){2,}-/${part})\\d+(?![a-z0-9-])`
+  return new RegExp(`(?<=https?):(?=//(?:www\\.)?${host}${path})|(?<=www)(?=\\.${host}${path})`, 'gi')
 }
 
-/** A web address as it is, unless it leads to an issue or pull request of the host or holds a reference. */
-function inertAddress(address: string, ctx: RefContext): string {
-  if (onHost(address, ctx)) return address.replace(/:(?=\/\/)|^www(?=\.)/i, '$&\u200b')
-  return mentionedRefs(address, ctx).length ? unseen(address, REFERENCE) : address
-}
+/** An address as it is, unless it holds a reference Ranni would read. */
+const inertAddress = (address: string, ctx: RefContext) =>
+  mentionedRefs(address, ctx).length ? unseen(address, REFERENCE) : address
 
 /**
- * Text by others, for a place a host reads: references and mentions are broken with an invisible space, and
- * ordinary web addresses stay whole. `markup` rewrites what is not an address. Pure.
+ * Text by others, for a place a host reads: references, mentions and addresses of the host's issues and pull
+ * requests are broken with an invisible space, and other web addresses stay whole. What only looks like an
+ * address is plain text. `markup` rewrites what is not an address. Pure.
  */
 export function unlinked(text: string, ctx: RefContext, markup: (plain: string) => string = plain => plain): string {
   const plain = (part: string) => unseen(markup(part), REFERENCE)
@@ -232,8 +237,11 @@ export function unlinked(text: string, ctx: RefContext, markup: (plain: string) 
     let end = match[0].length
     // Punctuation that ends a sentence or emphasis is not part of the address.
     while (end > 0 && TRAILING.includes(match[0][end - 1]!)) end--
-    out += plain(text.slice(from, match.index)) + inertAddress(match[0].slice(0, end), ctx)
+    const address = match[0].slice(0, end)
+    // Glued to a word, `@` or `#`, it is part of that and no address.
+    if (/[\w@#]/.test(text.charAt(match.index - 1)) || !REAL_ADDRESS.test(address)) continue
+    out += plain(text.slice(from, match.index)) + inertAddress(address, ctx)
     from = match.index + end
   }
-  return out + plain(text.slice(from))
+  return unseen(out + plain(text.slice(from)), hostAddresses(ctx))
 }

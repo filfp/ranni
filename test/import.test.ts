@@ -203,6 +203,50 @@ describe('a new issue', () => {
     expect(mentionedRefs(comment!.body, { repo: host.repo, issueUrl: host.issueUrl })).toEqual([])
   })
 
+  /** The title line of an `into` comment and the question of a new issue, both made of `text`. */
+  async function inTitleAndQuestion(text: string) {
+    const host = fakeHost({ issues: [{ number: 12 }] })
+    await run(host, jsonl({ origin: url(1), title: text, into: '#12' }, { origin: url(2), waiting: text }))
+    const [added] = await host.listComments(12)
+    const [asked] = await host.listComments(13)
+    return { host, lines: [added!.body.split('\n')[3]!.slice('Also from: '.length), asked!.body.split('\n')[1]!] }
+  }
+
+  test.each([
+    'https://@bob', 'www.@bob', 'xhttps://a.com/@bob', 'https://a_b.c/@bob', 'http://#3', 'https://GH-3',
+    '@https://a.com', 'https://a.com,@bob', 'https://localhost/@bob', 'xhttps://www.a.com/@bob', '_www.@bob',
+  ])('%p only looks like an address, so its reference is broken', async text => {
+    const { lines } = await inTitleAndQuestion(text)
+    for (const written of lines) {
+      for (const live of [/@(?=\w)/, /#\d/, /GH-\d/i]) expect(written).not.toMatch(live)
+    }
+  })
+
+  test.each([
+    'https://medium.com/@bob', 'http://a.b-c.io:8080?u=@bob', 'www.medium.com/@bob', '(https://medium.com/@bob).',
+  ])('%p is an address and stays whole', async text => {
+    const { lines } = await inTitleAndQuestion(text)
+    for (const written of lines) expect(written).toBe(text)
+  })
+
+  test.each([
+    'https://example.test/o/r/pull/4/commits/abc1',
+    'https://example.test/o/r/pull/4/files/abc1',
+    'https://example.test:443/o/r/pull/4',
+    'HTTPS://Example.TEST/o/r/pull/4',
+    'www.example.test:443/o/r/pull/4',
+    'https://example.test/g/s/p/-/merge_requests/4',
+    'xhttps://example.test/o/r/issues/3',
+    '_https://example.test/o/r/issues/3_',
+    'https://example.com/?u=https://example.test/o/r/issues/3',
+  ])('%p leads into the host and is broken', async text => {
+    const { host, lines } = await inTitleAndQuestion(text)
+    for (const written of lines) {
+      expect(written).not.toMatch(/(https?:\/\/|www\.)(www\.)?example\.test/i)
+      expect(mentionedRefs(written, { repo: host.repo, issueUrl: host.issueUrl })).toEqual([])
+    }
+  })
+
   test('makes the waiting label once per run', async () => {
     const host = fakeHost()
     await run(host, jsonl({ origin: url(1), waiting: 'A?' }, { origin: url(2), waiting: 'B?' }))
