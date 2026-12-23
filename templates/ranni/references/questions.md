@@ -1,6 +1,6 @@
 # Questions
 
-Read this reference only when you set `waiting`, or ask the developer for a decision in
+Read this reference only when you run `ranni wait`, or ask the developer for a decision in
 any other way.
 
 A question must take less effort to read than it took to write. When the developer has to
@@ -9,7 +9,7 @@ dig, ask back, or rebuild what happened before they can answer, you handed them 
 ## Contents
 
 - The Rules — what a question must carry
-- Where Each Part Goes — the `waiting` line and the frontier
+- Where Each Part Goes — the question line and its context
 - Read It Cold — checking it before you leave it
 
 ## The Rules
@@ -35,17 +35,19 @@ dig, ask back, or rebuild what happened before they can answer, you handed them 
 
 ## Where Each Part Goes
 
-- `waiting`: one line, the question itself, as rule 2 says. It is what boards show first.
-- The current frontier: what happened (rule 1), what the product can and cannot do
-  (rule 5), why it needs the developer (rule 3), what you checked (rule 6), the options
-  (rule 7) and the recommendation (rule 8).
+Ask with `ranni wait <id> "<question>"` and give the context on standard input.
+
+- The question: one line, as rule 2 says. It is what boards show first.
+- The context: what happened (rule 1), what the product can and cannot do (rule 5), why it
+  needs the developer (rule 3), what you checked (rule 6), the options (rule 7) and the
+  recommendation (rule 8).
 
 A question asked in the conversation follows the same rules.
 
 ## Read It Cold
 
 You know what you meant, so you cannot see where the question fails someone who does not.
-When this harness offers subagents, give a fresh one only the `waiting` line and the
-frontier, exactly as written, and ask what it would have to ask back before answering. Fix
-what it finds and repeat once. Without subagents, reread it as the developer will, with
-nothing else open.
+When this harness offers subagents, give a fresh one only the question and its context,
+exactly as written, and ask what it would have to ask back before answering. Fix what it
+finds and repeat once. Without subagents, reread it as the developer will, with nothing
+else open.

@@ -1,11 +1,9 @@
-import { readFileSync } from 'node:fs'
 import { runCheck } from './check'
 import { RanniError } from './errors'
 import { runStart, runSubmit } from './flow'
 import { runCommitMsg } from './hook'
 import { connector, type Connect } from './host/resolve'
-import { runInit } from './init'
-import type { Io } from './init'
+import { ownVersion, runInit, type Io } from './init'
 import { renderImport, runImport } from './import'
 import { INPUT_WAIT_MS } from './input'
 import { closeItem, createItem, noteItem, resumeItem, showItem, waitItem } from './item'
@@ -17,8 +15,8 @@ import { buildStatus, parseId } from './status'
 const HELP = `ranni: the work frontier agents leave behind
 
 Usage:
-  ranni init [--kind <kind>]              Declare the work kind in relic.yaml, name it in the shared
-                                          ranni.md, and install the Ranni skill (default kind: ticket)
+  ranni init [--no-workflow]              Create the labels, install the commit hook and the skill, and
+                                          write the host's workflow for reconcile and check
   ranni status [id...] [--json]           Board derived from the Git host's issues, Git and pull
                                           requests (an id is 123 or '#123')
   ranni show <id> [--json]                An issue and its comments
@@ -86,23 +84,12 @@ export async function main(
         io.out(HELP)
         return cmd === undefined ? 1 : 0
       case '-V':
-      case '--version': {
-        const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-        io.out(`${pkg.version}\n`)
+      case '--version':
+        io.out(`${ownVersion()}\n`)
         return 0
-      }
       case 'init': {
-        let kind: string | undefined
-        for (let i = 0; i < rest.length; i++) {
-          const a = rest[i]
-          if (a === '--kind') {
-            const v = rest[++i]
-            if (!v || v.startsWith('-')) throw new RanniError('--kind needs a value.')
-            kind = v
-          } else if (a.startsWith('--kind=')) kind = a.slice('--kind='.length)
-          else throw new RanniError(`ranni init takes only --kind (got "${a}").`)
-        }
-        return runInit(cwd, io, undefined, kind)
+        const { given } = parseArgs(rest, 'init [--no-workflow]', 0, ['--no-workflow'])
+        return await runInit({ ...deps, now: new Date(), cwd }, io, { workflow: !given.has('--no-workflow') })
       }
       case 'status': {
         let json = false

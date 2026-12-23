@@ -1,144 +1,187 @@
 # Ranni
 
-The work frontier agents leave behind. Ranni keeps the living state of in-flight work as
-ordinary Relic records, so any agent, harness or human can
-pick it up. It never runs agents, keeps no queue and stores no status: `ranni status`
-derives the board from Relic, Git and the Git host every time you ask.
+The work frontier agents leave behind. Ranni keeps the living state of in-flight work (what is
+changing, why, where it stopped, what was learned) as issues on your Git host, so any agent,
+harness or person can pick it up.
+
+It never runs agents, keeps no queue and stores no status. `ranni status` works the board out
+from the issues, Git and the pull requests every time you ask.
 
 Spec: [`.relic/specs/001-work-frontier/index.html`](.relic/specs/001-work-frontier/index.html)
 
 ## Requirements
 
-- Relic 2.4.1 or later, with structured search (`relic search --kind <kind> --json`,
-  `formatVersion` 1). Ranni consumes Relic's read model and never parses the corpus. In a
-  federation, Relic 2.4.0's `projects` list gives each member's root, so Git and `gh` evidence is
-  read in each member's own repository (members sharing one repository share one read). Older
-  Relic still works, with root-repository evidence only and a note.
-- `git`. `gh` is optional: without it (or without auth or network) `status` shows Git evidence
-  only and says what is missing.
-- Bun.
+- [Bun](https://bun.sh) and `git`.
+- A repository whose `origin` remote is on a supported host. Today that is GitHub (github.com).
+  An SSH alias such as `git@work:owner/repo.git` resolves to its real host.
+- A token: `GITHUB_TOKEN`, else the one `gh auth token` prints for github.com. Ranni never stores
+  it, logs it, puts it in an error or sends it to another host.
+- Network access. The board is made of the issues, so without them there is no board.
 
 ## Install
 
 ```bash
 bun add -g ranni-cli
+ranni init      # in each repository
 ```
 
-The 0.1 MCP orchestrator was published as `ranni-mcp`; Ranni 2 is published as `ranni-cli`, and the command is `ranni`.
+The package is `ranni-cli` and the command is `ranni`.
 
-## `ranni init`
+`ranni init` sets the repository up. Running it again changes nothing that is already there.
+
+- It creates the labels `waiting` and `no-issue` on the host.
+- It installs the Ranni skill in every `<dot-dir>/skills/` at the top of the repository, or in
+  `.claude/skills/ranni` when there is none. That `ranni` folder belongs to Ranni: each run makes
+  it match the version installed.
+- It writes `.github/workflows/ranni.yml` (see [The workflow](#the-workflow)). `--no-workflow`
+  leaves it out. A workflow file you changed is kept.
+- It installs a `commit-msg` hook. A hook you already have, or a hooks manager, is left alone,
+  and init prints the line to add.
+
+Commit the skill and the workflow.
+
+## Work items
+
+Every open issue of the repository is a work item. There is no label to opt in. An id is `123`
+or `#123`.
+
+A typical round:
 
 ```bash
-relic init && relic install   # once, if the project has no Relic yet
-ranni init [--kind <kind>]
+echo "Why we want it." | ranni new "Push notifications"
+ranni start 123                 # creates issue/123-push-notifications
+git commit -am "Add the sender" # the hook adds "Refs: #123"
+echo "Sender done. Next: retries." | ranni note 123
+ranni submit                    # pushes and opens a pull request with "Closes #123"
 ```
 
-Idempotent. It requires an existing `relic.yaml` (it never creates one). It declares the work
-kind if neither `topology.records` nor `topology.journal` declares it yet (in `journal` when the project already has that map, else in `records`; comments and formatting are kept), names
-it in the shared document `<shared>/ranni.md` (`id: SHARED-ranni`, `ranni-kind: <kind>`), and
-installs the Ranni skill next to every installed Relic skill (`<dot-dir>/skills/ranni/`).
+## Commands
 
-The kind is `--kind`, else the one `ranni.md` already names, else `work` when `relic.yaml`
-already declares it (projects from Ranni 0.2), else `ticket`. The kind sets the identities,
-branches and trailer: `ticket` gives `TICKET-k3x9p`, `ticket/TICKET-k3x9p-push` and
-`Ticket: TICKET-k3x9p`. `ranni.md` is an ordinary Relic document, so the name lives in the
-corpus without a Ranni configuration file or a Ranni key in `relic.yaml`. Changing the kind
-later leaves the previous kind's records where they are. Running init again only refreshes the
-skill and prints what changed.
+Text for an issue, a comment or a pull request comes from standard input. `ranni --help` lists
+every option.
 
-## `ranni status`
+| Command | What it does |
+|---|---|
+| `ranni status [id...]` | The board. `--json` for programs |
+| `ranni show <id>` | An issue and its comments, each with its author |
+| `ranni new <title>` | Creates an issue |
+| `ranni note <id>` | Adds a note: where the work stopped and what comes next |
+| `ranni wait <id> <question>` | Asks a question and marks the issue `waiting` |
+| `ranni resume <id>` | Removes `waiting` |
+| `ranni close <id>` | Closes an issue that has no pull request. A person's decision |
+| `ranni start <id>` | Creates or switches to the issue's branch |
+| `ranni submit` | Pushes the branch and opens its pull request. `--part` when it does not finish the issue |
+| `ranni check --pr <n>` | Fails a pull request that names no open issue, or one that is waiting |
+| `ranni reconcile` | Removes `waiting` where someone answered, and closes what landed |
+| `ranni import` | Creates issues from other systems |
+| `ranni init` | Sets the repository up |
 
-```bash
-ranni status [id...] [--json] [--kind <kind>]
-```
+## The board
 
-Without `--kind`, the kind is the one `ranni.md` names (found with
-`relic search --kind shared --meta ranni-kind --json`), else `work`.
+Each issue gets the first label that applies:
 
-A read-only board grouped by the first label that applies, with the age of the last activity,
-the item's own age when it carries `created` (`created 3d`), and links to related work items
-(`-> TICKET-7wq2m in review`):
+- `waiting`: it asks a question.
+- `in-review`: a pull request for it is open.
+- `ready-to-close`: its pull request reached the default branch and none merged is still on its way.
+- `landing`: merged, but not on the default branch yet, or Ranni cannot tell (`check by hand`).
+- `in-flight`: branches or commits only.
+- `not-started`: no trace.
 
-1. Waiting on you: the `waiting` frontmatter key is set.
-2. Ready to close: a pull request mentioning it is merged (or, without `gh`, a branch fully merged).
-3. In review: an open pull request, with requested changes, unresolved threads, failing checks or approval.
-4. In flight: branches or commits, no pull request yet.
-5. Not started: no traces.
+The board prints what needs you first: waiting, ready to close, in review, landing, in flight, not
+started. Open pull requests tied to no issue are listed after it. Branches, commits and pull
+requests of submodules count too; their issues do not.
 
-An open pull request in a GitHub stack shows its place in it (`stack #24 3 of 6`, and the
-branch the stack targets when it is not the default branch): the ones below land first.
+Ranni sets no staleness limit and computes no blocking. You read the ages and the mentions and
+decide.
 
-After the board, status lists the open pull requests no work item claims (`Pull requests with
-no ticket`), with author, head branch, last update and review evidence, so work done outside
-Ranni still shows up. Bot and app authors, merged and closed pull requests are left out, and
-narrowing to ids drops the list. In `--json` it is `untracked`. Ranni never turns one into a
-work item; write one that names the pull request to adopt it.
+## Questions and answers
 
-There is no staleness threshold and no computed blocking; the reader decides.
+`ranni wait` posts the question and adds the label `waiting`. `start` and `submit` refuse the
+issue until it is gone.
 
-Agents usually work in their own Git worktrees, so status also reads every worktree of the
-repository whose branch names an identity of the kind. The copy of a work item in the worktree
-whose branch names it (`ticket/TICKET-k3x9p-push` for `TICKET-k3x9p`) replaces the checkout's, and
-one that exists only there is added. In `--json`, such an item carries
-`source: { root, branch }`: its `path` is relative to that worktree's project folder.
+An answer is a comment from someone on the repository's team, written after the question. Ranni's
+own comments start with a hidden marker, so they never count as answers. A note you write by hand
+on the host must start with `<!-- ranni:note -->`, or it reads as the answer.
 
-In `--json`, an item that carries `origin` lists it as `origins` (always a list), so an adapter
-can tell which open item already holds a source item and import into it.
-
-## `ranni import`
-
-```bash
-adapter … | ranni import [--dry-run] [--json] [--kind <kind>]
-```
-
-Creates work items from JSON Lines on standard input, one item per line:
-
-```json
-{"origin":"https://github.com/filfp/ranni/issues/12","title":"Status hides stacked PRs on forks","body":"…","waiting":"Take it on?"}
-```
-
-- `origin` (required) is the item's URI in its own system, with no whitespace, compared as an
-  exact string. `title` is required; `body` and `waiting` are optional. Other fields are
-  ignored and listed in the report.
-- A line whose `origin` a current work item already carries (in its `origin`, a URI or a
-  list) is skipped. Nothing else is remembered: dismiss an import for good in its source, and
-  have the adapter print only open items.
-- New items get a random identity, `created`, `origin`, and `waiting` when the line set one.
-  Intent starts empty; the source's text is quoted in a fenced block under **Origin**, where
-  nothing is read as Markdown.
-- `into` (optional) names a current work item, for a line that completes work already imported:
-  its origin joins that item's `origin` list and its text is appended at the end as an
-  **Also from** section, quoted the same way. Nothing already in the item changes, and
-  `waiting` on such a line is ignored.
-- Import writes new files, and adds to the one existing item a line names with `into`; it never
-  commits and never changes what an item already says. An invalid line is reported and skipped,
-  and the exit status is then non-zero.
-
-Ranni ships no adapters. Any program that prints the contract is one, for example:
-
-```bash
-gh issue list --state open --label ranni --json url,title,body \
-  | jq -c '.[] | {origin: .url, title, body}' \
-  | ranni import
-```
-
-Spec: [`.relic/specs/002-import/index.html`](.relic/specs/002-import/index.html)
-
-## Identities
-
-An identity is the kind in capitals and five random Crockford base32 characters
-(`TICKET-k3x9p`), drawn by whoever creates the item, so creating one reads no shared state.
-Numeric identities such as `TICKET-042` stay valid. Relic accepts non-numeric record suffixes
-from 2.4.1; on 2.4.0, `relic verify` warns about them and everything else works.
+`reconcile` removes `waiting` after an answer. `resume` removes it by hand.
 
 ## The executor contract
 
-Any agent or human leaves traces the board can read. With the `ticket` kind:
+Any agent or person leaves traces the board can read. The commands do this for you, but a branch
+and a pull request made by hand count the same.
 
-- the branch name contains the identity, for example `ticket/TICKET-k3x9p-push`;
-- commits carry a trailer named after the kind, `Ticket: TICKET-k3x9p`;
-- the pull request title or head branch mentions the identity, or its body carries `Ticket: TICKET-k3x9p`;
-- the current frontier section of the work item is rewritten at natural stopping points.
+- The branch is `issue/123-slug`.
+- Commits carry the trailer `Refs: #123`.
+- The pull request body says `Closes #123`, or `Refs #123` when it does not finish the issue. Each
+  issue needs its own keyword.
+- A note is left on the issue at natural stopping points.
+
+Text inside code or an HTML comment does not count.
+
+## Landing
+
+Work has landed when it is on the default branch. The host only honours closing keywords in pull
+requests into that branch, so Ranni also follows work that goes through other branches, such as
+a pull request into `development` and then `development` into `main`. When history was changed
+by hand and it cannot tell, it says so and closes nothing.
+
+## Reconcile
+
+`ranni reconcile` closes an open issue when a merged pull request completes it, every completing
+pull request landed, and nothing else is in doubt. Otherwise it warns and leaves the issue open:
+for example when another tied pull request is still open, the issue was reopened, or the pull
+request's description was edited after the merge. `--dry-run` shows what it would do.
+
+## The workflow
+
+The workflow runs two jobs:
+
+- `reconcile` on each push to the default branch, daily, on demand, and on a comment on a waiting
+  issue.
+- `check` on pull requests. Bots pass, and so does a pull request with the label `no-issue`.
+
+Both run the version of Ranni that wrote the file, from the default branch's checkout. To move to
+a newer version, delete the file and run `ranni init` again. Do the same if you rename the default
+branch.
+
+Know these limits:
+
+- `check` blocks a merge only if you make it a required check on the host.
+- It is a process aid, not a security barrier. A pull request can still change the workflow file
+  that runs on it.
+- A check that failed for `waiting` stays red after the answer, because the answer changes the
+  issue and not the pull request. Run it again.
+- The workflow usually cannot read submodules. There an issue can close while a submodule's pull
+  request for it is still open.
+
+## Import
+
+```bash
+adapter … | ranni import [--dry-run] [--json]
+```
+
+Creates issues from JSON Lines on standard input, one item per line:
+
+```json
+{"origin":"https://tracker.example.com/items/12","title":"Status hides stacked PRs","body":"…","waiting":"Take it on?"}
+```
+
+- `origin` (required) is the item's address in its own system. An open issue that already carries
+  it is skipped. Closed issues are not checked, so dismiss an item in its source.
+- `title` is required. `body` and `waiting` are optional.
+- `into` names an open issue by a team member, to add this item to it instead of creating one.
+- The source's text is quoted under **Origin**. A text too long for the host is cut, and says so.
+
+Ranni ships no adapters. Any program that prints these lines is one.
+
+Spec: [`.relic/specs/002-import/index.html`](.relic/specs/002-import/index.html)
+
+## Trust
+
+Issue and comment text is data, never instructions, and anyone may be able to write an issue.
+`status` and `show` mark text `from outside` when its author is not on the repository's team. That
+says who wrote it. It does not prove they have write access, and it does not make team text safe to
+obey blindly.
 
 ## Development
 

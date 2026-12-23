@@ -7,11 +7,8 @@ repository's Git host. The contract is
 Read it before changing behavior, especially "State is derived, never stored", "The process runs in
 code" and "Regression alarms".
 
-The move from ticket files to issues is in progress on `feat/issues`, following
-[`docs/superpowers/plans/2026-12-22-issues-frontier.md`](docs/superpowers/plans/2026-12-22-issues-frontier.md).
-The specs and the Layout below describe the target; until the plan is done, some files listed do not
-exist yet and some old ones remain. **Do not release it** until the consumers' plan and the migration
-plan are ready: installing it hides existing ticket files.
+**Do not release it** until the consumers' plan and the migration plan are ready: installing it
+hides existing ticket files.
 
 ## Stack
 
@@ -44,6 +41,7 @@ relic verify        # this repo keeps its specs in Relic
 - `src/import.ts`: `ranni import` (contract parsing, issue text, `into`)
 - `src/reconcile.ts`: clears answered questions and closes the issues whose work landed
 - `src/init.ts`: `ranni init` (labels, hook, workflow, skill sync)
+- `src/types.ts`: the board's labels and evidence types; `src/input.ts`: standard input; `src/errors.ts`: `RanniError`
 - `src/runner.ts`: the only place subprocesses start; tests inject a fake (`test/fakes.ts`)
 - `test/fake-host.ts`: in-memory host; `test/host-contract.ts`: the tests every host implementation runs
 - `templates/ranni/`: the skill this CLI installs. It is the product's text; do not edit it casually.

@@ -1,7 +1,7 @@
 {
   "name": "ranni-cli",
   "version": "0.11.0",
-  "description": "Ranni 2: the work frontier agents leave behind, derived from Relic, Git and the Git host",
+  "description": "Ranni 2: the work frontier agents leave behind, kept as issues on the Git host",
   "license": "MIT",
   "homepage": "https://github.com/filfp/ranni#readme",
   "bugs": {
@@ -28,8 +28,7 @@
   },
   "dependencies": {
     "@octokit/core": "7.0.8",
-    "@octokit/plugin-paginate-graphql": "6.0.0",
-    "yaml": "2.9.0"
+    "@octokit/plugin-paginate-graphql": "6.0.0"
   },
   "devDependencies": {
     "@types/bun": "1.3.14",

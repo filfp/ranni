@@ -12,11 +12,13 @@ type PullRequest = HostPullRequest & { labels: string[] }
 /** Why a pull request needs no issue, when it needs none. */
 function exemption(pr: PullRequest): string | undefined {
   if (pr.authorIsBot) return 'A bot opened it.'
-  if (pr.labels.some(l => l.toLowerCase() === 'no-issue')) return 'It has the label no-issue.'
+  if (pr.labels.some(l => l.toLowerCase() === NO_ISSUE_LABEL.name)) return 'It has the label no-issue.'
   return undefined
 }
 
 const isWaiting = (i: HostIssue | undefined) => i?.state === 'open' && waitingLabel(i) !== undefined
+
+export const NO_ISSUE_LABEL = { name: 'no-issue', color: 'cccccc', description: 'A pull request that needs no issue (Ranni)' }
 
 /** The author of a pull request chooses how many issues it names, and each costs reads. */
 const MAX_NAMED = 50

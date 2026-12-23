@@ -13,7 +13,7 @@ export interface RunOptions {
   cwd?: string
 }
 
-/** The only way Ranni talks to `relic`, `git` and `gh`. Tests inject a fake. */
+/** The only way Ranni starts `git`, `gh` and `ssh`. Tests inject a fake. */
 export type Runner = (cmd: string, args: string[], opts?: RunOptions) => Promise<RunResult>
 
 export const run: Runner = (cmd, args, opts = {}) =>

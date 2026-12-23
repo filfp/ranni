@@ -435,8 +435,80 @@ export async function githubToken(run: Runner, env: Record<string, string | unde
   return token
 }
 
+/** A YAML string that stays one whatever it holds. */
+const quoted = (s: string) => `'${s.replaceAll("'", "''")}'`
+
+/**
+ * The workflow that runs `reconcile` and `check`. Both jobs check out the default branch, never the pull
+ * request's code, and nothing written by others enters a `run` line.
+ */
+function workflow({ defaultBranch, version }: { defaultBranch: string; version: string }): { path: string; text: string } {
+  // GitHub would evaluate it, however the YAML quotes it.
+  if (defaultBranch.includes('${{')) {
+    throw new HostError('other', `The default branch ${defaultBranch} cannot be written in a workflow. Run ranni init --no-workflow.`)
+  }
+  // The push filter is a pattern.
+  const pattern = defaultBranch.replace(/[\\*?+[\]!]/g, '\\$&')
+  const steps = (command: string, env: string[] = []) => [
+    '    steps:',
+    '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4',
+    '        with:',
+    `          ref: ${quoted(`refs/heads/${defaultBranch}`)}`,
+    '          persist-credentials: false',
+    '      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0',
+    `      - run: ${quoted(`bunx ranni-cli@${version} ${command}`)}`,
+    '        env:',
+    '          GITHUB_TOKEN: ${{ github.token }}',
+    ...env,
+  ]
+  const text = [
+    '# Written by `ranni init`, which keeps your changes to it.',
+    'name: Ranni',
+    '',
+    'on:',
+    '  push:',
+    `    branches: [${quoted(pattern)}]`,
+    '  schedule:',
+    "    - cron: '17 6 * * *'",
+    '  workflow_dispatch:',
+    '  issue_comment:',
+    '    types: [created]',
+    '  pull_request:',
+    '    types: [opened, edited, reopened, synchronize, labeled, unlabeled]',
+    '',
+    'permissions: {}',
+    '',
+    'jobs:',
+    '  reconcile:',
+    "    if: github.event_name != 'pull_request' && (github.event_name != 'issue_comment' || (!github.event.issue.pull_request && contains(github.event.issue.labels.*.name, 'waiting')))",
+    '    runs-on: ubuntu-latest',
+    '    timeout-minutes: 10',
+    '    concurrency: ranni-reconcile',
+    '    permissions:',
+    '      contents: read',
+    '      issues: write',
+    '      pull-requests: read',
+    '      checks: read',
+    '      statuses: read',
+    ...steps('reconcile'),
+    '',
+    '  check:',
+    "    if: github.event_name == 'pull_request'",
+    '    runs-on: ubuntu-latest',
+    '    timeout-minutes: 10',
+    '    permissions:',
+    '      contents: read',
+    '      issues: read',
+    '      pull-requests: read',
+    ...steps('check --pr "$PR"', ['          PR: ${{ github.event.pull_request.number }}']),
+    '',
+  ].join('\n')
+  return { path: '.github/workflows/ranni.yml', text }
+}
+
 export const github: HostProvider = {
   id: 'github',
   matches: host => host === 'github.com',
   connect: async (repo, { run, env }) => createGitHub(repo, await githubToken(run, env)),
+  workflow,
 }
