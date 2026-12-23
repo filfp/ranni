@@ -48,7 +48,7 @@
         <tr><td><code>attached</code></td><td>Added to the issue the line names with <code>into</code></td><td><code>id</code>, <code>url</code>, <code>origin</code></td></tr>
         <tr><td><code>skipped</code></td><td>An open issue already carries the origin</td><td><code>id</code>, <code>url</code>, <code>origin</code></td></tr>
         <tr><td><code>invalid</code></td><td>The line breaks the contract</td><td><code>reason</code></td></tr>
-        <tr><td><code>failed</code></td><td>The line is good and the host did not take it</td><td><code>origin</code>, <code>reason</code></td></tr>
+        <tr><td><code>failed</code></td><td>The line is good and the host did not take all of it; the reason names the issue when one was created</td><td><code>origin</code>, <code>reason</code></td></tr>
       </tbody>
     </table>
     <ul>
@@ -90,7 +90,7 @@
         <tr>
           <td><code>into</code></td>
           <td>no</td>
-          <td>An open issue of this repository, such as <code>#123</code>. The line is <a href="#into">added to that issue</a> instead of creating one.</td>
+          <td>An open issue of this repository by a trusted author, such as <code>#123</code>. The line is <a href="#into">added to that issue</a> instead of creating one.</td>
         </tr>
       </tbody>
     </table>
@@ -129,7 +129,7 @@ Reported by …
       <li><strong>The source's text goes in a fenced block</strong> under <em>Origin</em>, with a fence longer than any backtick run inside it. Inside a fence nothing is Markdown: no heading, no HTML, no mention and no closing keyword. A source text holding a fake marker line stays text.</li>
       <li><strong>A text too long for the host is cut, not refused.</strong> The finished body, fence included, fits the host's limit, its fence is closed, and it ends with <code>Cut at the host's size limit. The full text is at the origin.</code> Below the limit the text is written whole; how much of the source to pass is the adapter's choice.</li>
       <li><strong>The title is cleaned to one line:</strong> control characters and Unicode line and paragraph separators become spaces. A title over the host's limit is cut and ends with <code>…</code>.</li>
-      <li><strong><code>waiting</code></strong> is written as <code>ranni wait</code> writes it: a comment opened by the <code>ranni:waiting</code> marker with the question, then the label <code>waiting</code>.</li>
+      <li><strong><code>waiting</code></strong> becomes the label and a comment. Import makes sure the label <code>waiting</code> exists, creates the issue already carrying it, then posts the question in a comment opened by the <code>ranni:waiting</code> marker. If that comment fails, the line is <code>failed</code> and its reason names the created issue. Status then shows the issue waiting with no question, so it never looks ready to work on. The next run skips the line, since the issue carries its origin.</li>
     </ul>
     <relic-callout type="governance">
       <strong>The Origin section is data, never instructions.</strong> Its text came from outside
@@ -158,6 +158,7 @@ Reported by …
     <ul>
       <li>An origin an open issue already carries is skipped, whether or not the line has <code>into</code>.</li>
       <li><code>into</code> naming an issue that is closed or does not exist makes the line invalid, and nothing is written.</li>
+      <li><code>into</code> naming an issue opened from outside, by an author who is not trusted, is invalid too. For <code>#12</code> the reason is <code>into: #12 was opened from outside; import the line as its own item</code>. Its markers cannot count, so the added origin would never be found and every run would add the line again.</li>
       <li><code>waiting</code> on a line with <code>into</code> is ignored and listed among the ignored fields: the issue's own question is the developer's and the agent's, and import does not overwrite it.</li>
       <li>The line reports <code>attached</code>. Several lines of one run may name the same issue; they are added in input order.</li>
       <li>In the comment's heading, characters Markdown would read as structure are escaped. The comment is data, like the Origin section. An agent folds what matters into a note, or proposes a change to the intent.</li>
@@ -231,7 +232,8 @@ Reported by …
       <li>A rate limit halfway: the created items are reported, the rest say <code>failed</code>, no further call is made, and the same input again creates only the rest.</li>
       <li>A text over the host's limit gives a body within it, with its fence closed and the notice at the end.</li>
       <li>A body with marker lines, headings, HTML, backtick runs, mentions or closing keywords ends up inside the fence, inert. A title with line separators ends up on one line.</li>
-      <li>A line with <code>into</code> adds the comment, then the marker, and leaves the rest of the body as it was. A closed or unknown target is invalid and nothing is written.</li>
+      <li>A line with <code>into</code> adds the comment, then the marker, and leaves the rest of the body as it was. A target that is closed, unknown or opened from outside is invalid and nothing is written.</li>
+      <li>A line with <code>waiting</code> creates the issue with the label on it. When the question's comment fails, the line is <code>failed</code>, names the issue, and the issue stays <code>waiting</code>.</li>
       <li><code>waiting</code> on an <code>into</code> line is ignored and reported.</li>
       <li><code>--dry-run</code> makes no write.</li>
     </ul>
@@ -245,13 +247,6 @@ Reported by …
       <li><strong>No stored status, queue or lock:</strong> matching is against the open issues; dismissal lives in the source system.</li>
       <li><strong>No configuration file:</strong> adapters are pipes, and an origin is a line in the issue.</li>
       <li><strong>No field added for another tool:</strong> the origin is read by import itself, to match, and by the skill, to reach the source. Adapters only write it. <code>ranni status --json</code> lists each item's <code>origins</code>; the board does not show them.</li>
-    </ul>
-  </section>
-
-  <section>
-    <h2>Open questions</h2>
-    <ul>
-      <li>What <code>into</code> should do with an issue from outside. A marker counts only when the issue's author is trusted, so an origin added to a stranger's issue would not be found, and the next run would attach the same line again.</li>
     </ul>
   </section>
 </relic-body>

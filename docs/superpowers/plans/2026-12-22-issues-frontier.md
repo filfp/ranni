@@ -70,9 +70,11 @@ Work has landed when it is on the default branch. GitHub ignores closing keyword
 
 ### Labels, first that applies
 
-`waiting` → `in-review` (an open tied PR) → `ready-to-close` (a tied PR landed) → `landing` (merged, not on the default branch yet) → `in-flight` (branches or commits) → `not-started`. The board prints them in the order `waiting`, `ready-to-close`, `in-review`, `landing`, `in-flight`, `not-started`.
+`waiting` → `in-review` (an open tied PR) → `ready-to-close` (a tied PR landed) → `landing` (merged, not on the default branch yet, or a doubt) → `in-flight` (branches or commits) → `not-started`. The board prints them in the order `waiting`, `ready-to-close`, `in-review`, `landing`, `in-flight`, `not-started`.
 
 An open PR now outranks a landed one, so an item with a second part in review no longer reads as ready to close.
+
+A tied PR whose landing is a doubt puts the item under `landing` when nothing stronger applies. The PR's own `landing` field says `doubt`, and the board prints `check by hand`.
 
 ### The process runs in code
 
@@ -95,6 +97,11 @@ Still judgment, so still the agent's or the developer's: splitting work, writing
 **The check** fails a pull request that names no issue, names only issues that are closed or do not exist, or names one that is `waiting`. Bots pass, and so does the label `no-issue`. It blocks merging only if the developer makes it a required check on the host.
 
 **An answer** is a trusted comment written after the question and without a Ranni marker. Agents often write with the developer's own account, so every comment Ranni writes carries a marker (`ranni:note` for notes), which tells the two apart.
+
+### Import
+
+- `into` naming an issue opened from outside (untrusted author) is `invalid`: its markers cannot count, so the added origin would never be found and every run would attach the line again.
+- A line with `waiting`: the label is made to exist first, the issue is created already carrying it, then the question comment is posted. If that comment fails, the line is `failed` and names the created issue; status shows it waiting with no question.
 
 ### Closing
 
@@ -520,6 +527,7 @@ export function parseId(s: string): number // '#123' or '123'; RanniError otherw
 
 - [ ] **Step 1: Write the failing tests** on `fakeHost` and `fakeRunner`:
   - One item per label, in board order, including `landing` for a PR merged into `dev`.
+  - A tied PR whose landing is a doubt gives `landing` when nothing stronger applies; the PR's `landing` is `doubt` and the board prints `check by hand`.
   - An open tied PR beside a landed one reads `in-review`.
   - `waiting` is the first text line of the newest trusted comment opening with the waiting marker; a newer untrusted one is ignored; the label with no such comment gives `''`.
   - `origins` come only from trusted issues.
@@ -529,7 +537,7 @@ export function parseId(s: string): number // '#123' or '123'; RanniError otherw
   - A submodule PR saying `Closes o/root#12` counts for #12 and carries `repo`; a submodule whose host fails gives a note, and exit status 0.
   - A failing root host exits 1 with the `HostError` message; disabled issues say `Issues are turned off in o/r.`
 - [ ] **Step 2:** Run `bun test test/status.test.ts test/derive.test.ts`. Expected: FAIL.
-- [ ] **Step 3:** Implement. Comments are read only for issues labelled `waiting`. PR limit stays 200. `lastActivity` is the newest of branch tips, trailer commits, tied PRs' `updatedAt` and the issue's `updatedAt`. `readRepoGit(run, cwd)` loses its key and reads the trailers `Refs`, `Closes`, `Fixes`, `Resolves`; remove `readMerged`, `markMerged` and every `merged` field. `renderHuman` prints `#12  title`, `via dev` for `landing`, and `from outside` when not trusted. `--kind` is removed and fails as an unknown option.
+- [ ] **Step 3:** Implement. Comments are read only for issues labelled `waiting`. PR limit stays 200. `lastActivity` is the newest of branch tips, trailer commits, tied PRs' `updatedAt` and the issue's `updatedAt`. `readRepoGit(run, cwd)` loses its key and reads the trailers `Refs`, `Closes`, `Fixes`, `Resolves`; remove `readMerged`, `markMerged` and every `merged` field. `renderHuman` prints `#12  title`, `via dev` for `landing`, `check by hand` for a PR whose landing is `doubt`, and `from outside` when not trusted. `--kind` is removed and fails as an unknown option.
 - [ ] **Step 4:** Run `bun test && bun run typecheck`. Expected: PASS.
 - [ ] **Step 5:** Commit: `feat(status)!: the board reads issues`.
 
@@ -607,10 +615,11 @@ export function checkPullRequest(pr: HostPullRequest & { labels: string[] }, iss
 - Produces: `issueBody(item: ImportItem, limit: number): string`; `runImport(deps: Deps, options: { dryRun: boolean }, input: string): Promise<ImportModel>`; `formatVersion: 2`; results `created | attached | skipped` with `id`, `url` and `origin`, `invalid` with `reason`, and the new `failed` with `origin` and `reason`
 
 - [ ] **Step 1: Write the failing tests:**
-  - A new item's body is exactly `<!-- ranni:origin URI -->\n\n## Intent\n\n## Origin\n\n` plus the fenced text; `waiting` adds the label and the marked comment.
+  - A new item's body is exactly `<!-- ranni:origin URI -->\n\n## Intent\n\n## Origin\n\n` plus the fenced text; with `waiting`, `host.writes` holds `ensureLabel`, then `createIssue` with `labels: ['waiting']`, then the marked comment.
+  - When that comment fails, the line is `failed`, its reason names the created issue, and the issue keeps the label.
   - An origin on a trusted open issue is `skipped`; the same marker on an untrusted issue, or lower in a body, is not a match.
   - A 70,000-character text gives a body within 65,536 whose fence is closed and which ends with `Cut at the host's size limit. The full text is at the origin.`; a 300-character title is cut to 256 with `…`.
-  - `into` adds a comment `Also from: <title>` with the fenced text, then puts the marker at the top of the body, in that order. A closed or unknown target is `invalid`.
+  - `into` adds a comment `Also from: <title>` with the fenced text, then puts the marker at the top of the body, in that order. A closed or unknown target is `invalid`. So is one with an untrusted author, with the reason `into: #12 was opened from outside; import the line as its own item`. None of them writes.
   - With `failOn` giving `rate-limit` at the third `createIssue`: two `created`, the rest `failed`, no further call, exit status 1; the same input again skips the two and creates the rest.
   - Two lines with one origin create one issue. `--dry-run` makes no write.
 - [ ] **Step 2:** Run them. Expected: FAIL.
