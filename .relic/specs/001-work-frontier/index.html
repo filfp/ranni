@@ -279,7 +279,9 @@
       submodule's own issues is listed too, because those issues are not on this board.
       They are evidence of work outside the frontier, not work items:
       Ranni never creates an issue for one. Adopting one is the reader's call, by writing an
-      issue the pull request names. Narrowing status to ids leaves them out.
+      issue the pull request names. A pull request naming more than 50 issues is listed here
+      without looking them up, and one run looks up at most 500, so that nobody's text decides
+      how much Ranni reads. Narrowing status to ids leaves them out.
     </p>
     <p id="labels">Each work item gets the first label that applies:</p>
     <ol>
@@ -325,7 +327,8 @@
     <p>
       The path starts at the pull request's base branch and takes only pull requests merged at
       the same time or later, from branches of the same repository. A fork's branch with the
-      same name carries nothing.
+      same name carries nothing. When the path needs one merged in the same second as the work,
+      the order cannot be known, and the answer is <strong>doubt</strong>.
     </p>
   </section>
 
@@ -400,7 +403,8 @@
       host.
     </p>
     <ul>
-      <li><code>HostService</code> is the only way to a host. Everything else (references, landing, labels, import, reconcile) is host-neutral.</li>
+      <li><code>HostService</code> is the only way to a host. Everything else (references, landing, labels, import, reconcile) works on its types. Three GitHub habits remain outside it until a second host needs otherwise: <code>#4</code> for a pull request, the closing keywords, and hosts without a port.</li>
+      <li>A write follows no redirect. When the repository moved, the command stops and says so, because a redirected write can be lost and still look done.</li>
       <li>The host is chosen from the <code>origin</code> remote by a registry of providers. An SSH alias, such as <code>git@work:owner/repo.git</code>, resolves to its real host.</li>
       <li>For GitHub, the token comes from <code>GITHUB_TOKEN</code>, else <code>gh auth token --hostname github.com</code>. It is never stored, logged, put in an error, or sent to another host.</li>
       <li><strong>There is no board without the issues.</strong> An unsupported host, no token or no network is an error with its reason and exit status 1. An issue tracker that is turned off says so. A failing submodule is only a note.</li>
@@ -500,7 +504,7 @@
         </tr>
         <tr>
           <td><code>ranni start &lt;id&gt; [--from &lt;branch&gt;]</code></td>
-          <td>Creates the issue's branch, or switches to it when it already exists, locally or on <code>origin</code> as last fetched, and installs the hook. It refuses an issue that is closed or <code>waiting</code>.</td>
+          <td>Creates the issue's branch, or switches to it when it already exists, locally or on <code>origin</code> as last fetched, and installs the hook. A new branch starts at the current commit, and the command says from where. On another issue's branch it needs <code>--from</code>, so that work is stacked only on purpose. It refuses an issue that is closed or <code>waiting</code>.</td>
         </tr>
         <tr>
           <td><code>ranni submit [--part] [--base &lt;branch&gt;] [--title &lt;title&gt;] [--draft]</code></td>
