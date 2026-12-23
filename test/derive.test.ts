@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { countFailingChecks, deriveLabel, mentions, newest, type LabelEvidence } from '../src/derive'
+import { countFailingChecks, deriveLabel, newest, type LabelEvidence } from '../src/derive'
 
 const ev = (o: Partial<LabelEvidence> = {}): LabelEvidence => ({ waiting: false, pullRequests: [], branches: 0, commits: 0, ...o })
 const open = { state: 'OPEN', landing: 'unmerged' } as const
@@ -38,16 +38,6 @@ describe('newest', () => {
   test('takes the latest date and skips what is not one', () => {
     expect(newest(['2026-01-01T00:00:00Z', undefined, 'x', '2026-03-01T00:00:00+00:00', '2026-02-01T00:00:00Z'])).toBe('2026-03-01T00:00:00+00:00')
     expect(newest([])).toBeUndefined()
-  })
-})
-
-// Task 10 removes `mentions` with src/worktree.ts, its last user.
-describe('mentions', () => {
-  test('is case-insensitive and bounded', () => {
-    expect(mentions('work/work-042-push', 'WORK-042')).toBe(true)
-    expect(mentions('WORK-0421', 'WORK-042')).toBe(false)
-    expect(mentions('xWORK-042', 'WORK-042')).toBe(false)
-    expect(mentions('', 'WORK-042')).toBe(false)
   })
 })
 

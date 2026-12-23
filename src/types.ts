@@ -12,42 +12,6 @@ export const LABEL_TEXT: Record<Label, string> = {
   'not-started': 'Not started',
 }
 
-// Leftover of ticket files (WorkItem, ItemSource, LinkRef): Tasks 10 and 12 remove it with src/import.ts,
-// src/worktree.ts and src/relic.ts.
-
-/** A work item as Relic's search read model describes it. */
-export interface WorkItem {
-  id: string
-  /** Path relative to the owning Relic project. */
-  path: string
-  title: string
-  /** Project address in a federated view, root first. Undefined without federation. */
-  project?: string[]
-  /** Set when the waiting key is present; empty string when it carries no question. */
-  waiting?: string
-  /** When the item was written, ISO 8601, from the `created` key; undefined when absent or not a date. */
-  created?: string
-  /** URIs of the items in other systems this work item came from or was published to. */
-  origins: string[]
-  /** Outgoing links as resolved by Relic. */
-  links: LinkRef[]
-  /** Set when the item was read from another worktree, whose branch names it. */
-  source?: ItemSource
-}
-
-/** Where a work item was read when it came from another worktree than the one status runs in. */
-export interface ItemSource {
-  /** Absolute folder of the project (the one holding relic.yaml) inside that worktree. */
-  root: string
-  branch: string
-}
-
-export interface LinkRef {
-  href: string
-  text: string
-  targetPath?: string
-}
-
 export interface BranchEvidence {
   /** Short name, for example work/WORK-042-push or origin/work/WORK-042-push. */
   name: string

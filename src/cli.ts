@@ -32,9 +32,9 @@ Usage:
                                           ('Refs #id' with --part); its body from standard input
   ranni check --pr <n>                    Fail a pull request that names no open issue, or a waiting one
   ranni hook commit-msg <file>            Run by the commit hook: add 'Refs: #id' from the branch name
-  adapter | ranni import [--dry-run] [--json] [--kind <kind>]
-                                          Create work items from JSON Lines on standard input
-                                          (origin, title, body, waiting); skip origins already present
+  adapter | ranni import [--dry-run] [--json]
+                                          Create issues from JSON Lines on standard input (origin,
+                                          title, body, waiting, into); skip origins already there
   ranni --help | --version
 
 Put -- before text that starts with a dash. A title that does is written --title=<title>.
@@ -198,25 +198,13 @@ export async function main(
         return 0
       }
       case 'import': {
-        let json = false
-        let dryRun = false
-        let kind: string | undefined
-        for (let i = 0; i < rest.length; i++) {
-          const a = rest[i]
-          if (a === '--json') json = true
-          else if (a === '--dry-run') dryRun = true
-          else if (a === '--kind') {
-            const v = rest[++i]
-            if (!v || v.startsWith('-')) throw new RanniError('--kind needs a value.')
-            kind = v
-          } else if (a.startsWith('--kind=')) kind = a.slice('--kind='.length)
-          else throw new RanniError(`ranni import takes only --dry-run, --json and --kind (got "${a}").`)
-        }
+        const { given } = parseArgs(rest, 'import [--dry-run] [--json]', 0, ['--dry-run', '--json'])
+        // An adapter may take long to print, so there is no time limit here.
         const input = await io.input?.()
         if (input === undefined) throw new RanniError('ranni import reads JSON Lines from standard input; pipe an adapter into it.')
-        const model = await runImport({ run, now: new Date(), cwd }, { kind, dryRun }, input)
-        io.out(json ? JSON.stringify(model, null, 2) + '\n' : renderImport(model))
-        return model.results.some(r => r.outcome === 'invalid') ? 1 : 0
+        const model = await runImport({ ...deps, now: new Date(), cwd }, { dryRun: given.has('--dry-run') }, input)
+        io.out(given.has('--json') ? renderJson(model) : renderImport(model))
+        return model.results.some(r => r.outcome === 'invalid' || r.outcome === 'failed') ? 1 : 0
       }
       default:
         throw new RanniError(`Unknown command "${cmd}". Try ranni --help.`)

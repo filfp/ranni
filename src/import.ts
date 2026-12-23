@@ -1,13 +1,9 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { parse, stringify } from 'yaml'
 import { RanniError } from './errors'
-import { LEGACY_KIND, idPrefix, validateKind } from './kind'
-import { findProjectRoot, recordKindRoot } from './project'
-import { findRanniKind, originList, searchWork } from './relic'
-import type { Runner } from './runner'
-import type { WorkItem } from './types'
-import { listWorktrees, overlayWorktrees, readWorktrees } from './worktree'
+import { HostError, type HostIssue, type HostService } from './host/types'
+import { WAITING_LABEL } from './item'
+import { NOTE_MARKER, originMarker, readMarkers, sameOrigin, WAITING_MARKER } from './markers'
+import { printable } from './render'
+import { MAX_NUMBER, parseId, readIssueRepository, slug, type Deps } from './status'
 
 /** Fields of one input line (002-import, "The contract"). */
 export interface ImportItem {
@@ -15,7 +11,7 @@ export interface ImportItem {
   title: string
   body?: string
   waiting?: string
-  /** The identity of a current work item to add this line to (003-import-into). */
+  /** An open issue to add this line to instead of creating one, such as `#123`. */
   into?: string
 }
 
@@ -77,26 +73,6 @@ export function parseLines(input: string): ParsedLine[] {
   return out
 }
 
-/** Crockford's base32 alphabet, lowercase: no i, l, o or u. */
-export const ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz'
-const SUFFIX = 5
-
-/** A random identity suffix (001, "Identities and creation time"). */
-export function drawSuffix(random: () => number = Math.random): string {
-  let s = ''
-  for (let i = 0; i < SUFFIX; i++) s += ALPHABET[Math.floor(random() * ALPHABET.length) % ALPHABET.length]
-  return s
-}
-
-const cryptoRandom = () => {
-  const b = new Uint32Array(1)
-  crypto.getRandomValues(b)
-  return b[0]! / 2 ** 32
-}
-
-/** ISO 8601 in UTC, to the second. */
-export const isoSecond = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, 'Z')
-
 /** A file-name slug of the title; empty when nothing readable is left. */
 export function slugOf(title: string): string {
   const s = title
@@ -111,17 +87,6 @@ export function slugOf(title: string): string {
   return (at > 20 ? cut.slice(0, at) : cut).replace(/-+$/, '')
 }
 
-/**
- * Backslash-escapes only what Markdown would read as structure inside a heading: emphasis, code, links,
- * HTML, strikethrough, and a `#` that would open or close the heading. Hyphens, parentheses and the like
- * stay as written, so the title Relic reports reads as the source wrote it.
- */
-export const escapeHeading = (s: string) =>
-  s
-    .replace(/[\\`*_[\]<>~]/g, c => `\\${c}`)
-    .replace(/^#/, '\\#')
-    .replace(/(\s)(#+)$/, (_, sp: string, run: string) => sp + run.replace(/#/g, '\\#'))
-
 /** A fence longer than any backtick run in the text, so the text cannot close it. */
 export function fenced(text: string): string {
   const body = text.replace(/\r\n?/g, '\n').replace(/\n+$/, '')
@@ -130,227 +95,249 @@ export function fenced(text: string): string {
   return `${fence}text\n${body}\n${fence}`
 }
 
-const sourceText = (item: ImportItem) => (item.body !== undefined && item.body.trim() ? fenced(item.body) : 'The source gave no text.')
+const CUT_NOTICE = "Cut at the host's size limit. The full text is at the origin."
 
-/**
- * An existing work item's text with one more source added (003-import-into, "What it writes"): the origin
- * joins the frontmatter's list, and a section is appended after the last byte. Nothing else changes.
- * Throws when the frontmatter does not parse. Pure.
- */
-export function attachText(text: string, created: string, item: ImportItem): string {
-  const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/)
-  if (!m) throw new RanniError('it has no frontmatter')
-  let front: unknown
-  try {
-    front = parse(m[1]!)
-  } catch {
-    throw new RanniError('its frontmatter does not parse')
+/** The first `length` units of the text, without half of a surrogate pair at the end. */
+function prefix(text: string, length: number): string {
+  const cut = text.slice(0, length)
+  return cut.length < text.length && /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut
+}
+
+/** `head` and the rendered text; when that is over the limit, as much of the text as fits, then the notice. */
+function within(head: string, text: string, limit: number, render: (text: string) => string): string {
+  // A text as long as the limit cannot fit, and is not worth rendering whole.
+  if (text.length < limit) {
+    const whole = head + render(text)
+    if (whole.length <= limit) return whole
   }
-  if (front === null || typeof front !== 'object' || Array.isArray(front)) throw new RanniError('its frontmatter is not a mapping')
-  const meta = front as Record<string, unknown>
-  meta.origin = [...originList(meta.origin), item.origin]
-  const rest = text.slice(m[0].length)
-  const gap = rest.endsWith('\n\n') ? '' : rest.endsWith('\n') ? '\n' : '\n\n'
-  return `---
-${stringify(meta, { lineWidth: 0 })}---
-${rest}${gap}## Also from: ${escapeHeading(item.title)}
-
-Added ${created}.
-
-${sourceText(item)}
-`
+  // Measured on the finished result: a fence grows with the backtick runs it holds.
+  const cut = (length: number) => `${head}${render(prefix(text, length))}\n\n${CUT_NOTICE}`
+  let low = 0
+  let high = Math.min(text.length, limit)
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2)
+    if (cut(middle).length <= limit) low = middle
+    else high = middle - 1
+  }
+  return cut(low)
 }
 
-/** The text of a new work item (002-import, "The work item it writes"). Pure. */
-export function workItemText(id: string, created: string, item: ImportItem): string {
-  const front: Record<string, string> = { id, created, origin: item.origin }
-  if (item.waiting) front.waiting = item.waiting
-  const origin = sourceText(item)
-  return `---
-${stringify(front, { lineWidth: 0 })}---
+const withSource = (head: string, body: string | undefined, limit: number) =>
+  body?.trim() ? within(head, body, limit, fenced) : `${head}The source gave no text.`
 
-# ${escapeHeading(item.title)}
-
-## Intent
-
-## Origin
-
-${origin}
-
-## Current frontier
-
-Not started.
-`
+/** The body of a new issue (002-import, "The issue it writes"). Pure. */
+export function issueBody(item: ImportItem, limit: number): string {
+  return withSource(`${originMarker(item.origin)}\n\n## Intent\n\n## Origin\n\n`, item.body, limit)
 }
 
-export interface ImportDeps {
-  run: Runner
-  now: Date
-  cwd: string
-  /** Defaults to crypto's random source. Tests may set it. */
-  random?: () => number
-  /** Defaults to the nearest relic.yaml ancestor of cwd. Tests may set it. */
-  projectRoot?: string
+const issueTitle = (title: string, limit: number) => (title.length <= limit ? title : `${prefix(title, limit - 1)}…`)
+
+/** Breaks, unseen by a reader, what would be read as a reference, a mention or a link. */
+const unlinked = (text: string) => text.replace(/#(?=\d)|@(?=\w)|:(?=\/\/)|\bwww(?=\.)/g, '$&\u200b')
+
+/** A title as part of a line outside a fence, where Markdown reads none of it as structure. */
+const inHeading = (title: string) => unlinked(title.replace(/[\\`*_[\]~&>]/g, '\\$&').replace(/</g, '&lt;'))
+
+/** The comment an `into` line adds (002-import, "Into an existing issue"). */
+function intoComment(item: ImportItem, limits: HostService['limits']): string {
+  const title = inHeading(issueTitle(item.title, limits.title))
+  return withSource(`${NOTE_MARKER}\n${originMarker(item.origin)}\n\nAlso from: ${title}\n\n`, item.body, limits.body)
+}
+
+/** The comment that asks a line's question, as `ranni wait` writes it, with the stranger's text made inert. */
+function questionComment(question: string, limit: number): string {
+  // No HTML comment, so no marker; no fence that would hide the notice of a cut.
+  const inert = unlinked(question.replace(/<(?=!)/g, '&lt;').replace(/^(?=```|~~~)/, '\\'))
+  return within(`${WAITING_MARKER}\n`, inert, limit, text => text)
 }
 
 export interface ImportOptions {
-  kind?: string
   dryRun: boolean
 }
 
-export type ImportResult =
-  | { line: number; outcome: 'created'; id: string; path: string; origin: string }
-  | { line: number; outcome: 'skipped'; id: string; origin: string }
-  | { line: number; outcome: 'attached'; id: string; path: string; origin: string }
-  | { line: number; outcome: 'invalid'; reason: string }
+/** An issue as a result names it. */
+interface Named {
+  id: string
+  url: string
+}
+
+/** `id` and `url` are absent only on a dry run, for an issue it would create. */
+export type ImportResult = { line: number } & (
+  | ({ outcome: 'created' | 'attached' | 'skipped'; origin: string } & Partial<Named>)
+  | { outcome: 'invalid'; reason: string }
+  | { outcome: 'failed'; origin: string; reason: string }
+)
 
 export interface ImportModel {
-  formatVersion: 1
-  kind: string
+  formatVersion: 2
   dryRun: boolean
   results: ImportResult[]
   /** Input fields the contract does not name, each listed once. */
   ignoredFields: string[]
-  /** Identities carried by more than one current work item of the same project. */
-  duplicateIds: string[]
-  notes: string[]
 }
 
-const MAX_DRAWS = 100
+/** Errors after which no later line can do better. */
+const STOPS = new Set<HostError['kind']>(['rate-limit', 'auth', 'network'])
 
-export async function runImport(deps: ImportDeps, options: ImportOptions, input: string): Promise<ImportModel> {
-  const { run, cwd } = deps
-  const root = deps.projectRoot ?? findProjectRoot(cwd)
-  if (!root) throw new RanniError('No relic.yaml found above this directory. Run `relic init`, then `ranni init`.')
-  const kind = validateKind(options.kind ?? (await findRanniKind(run, root)) ?? LEGACY_KIND)
-  const dir = recordKindRoot(root, kind)
-  if (!dir) {
-    throw new RanniError(`relic.yaml declares no "${kind}" record kind. Run \`ranni init [--kind <kind>]\` first.`)
+/** A line that breaks the contract, found before any of its writes. */
+class Invalid extends Error {}
+
+const named = (issue: HostIssue): Named => ({ id: `#${issue.number}`, url: issue.url })
+
+function checkLength(host: HostService, ...texts: string[]): void {
+  // Text is cut to fit, so only an origin can still be too long.
+  if (texts.some(t => t.length > host.limits.body)) throw new Invalid('origin is too long for the host')
+}
+
+/** A write that follows another: its failure says what is already done. */
+async function afterWrite(done: string, write: Promise<unknown>): Promise<void> {
+  try {
+    await write
+  } catch (e) {
+    if (!(e instanceof HostError)) throw e
+    throw new HostError(e.kind, `${done} ${e.message}`)
+  }
+}
+
+/** Creates the line's issue; undefined on a dry run. */
+async function create(host: HostService, item: ImportItem, dryRun: boolean): Promise<Named | undefined> {
+  const body = issueBody(item, host.limits.body)
+  const question = item.waiting === undefined ? undefined : questionComment(item.waiting, host.limits.body)
+  checkLength(host, body)
+  if (dryRun) return undefined
+  // The issue arrives already labelled, so that it never looks ready to work on.
+  if (question !== undefined) await host.ensureLabel(WAITING_LABEL)
+  const issue = await host.createIssue({
+    title: issueTitle(item.title, host.limits.title),
+    body,
+    ...(question !== undefined ? { labels: [WAITING_LABEL.name] } : {}),
+  })
+  if (question !== undefined) {
+    await afterWrite(`#${issue.number} was created and is waiting, but its question was not posted.`, host.addComment(issue.number, question))
+  }
+  return named(issue)
+}
+
+async function findTarget(host: HostService, into: string): Promise<HostIssue> {
+  let number: number
+  try {
+    number = parseId(into)
+  } catch (e) {
+    throw new Invalid(`into: ${(e as RanniError).message}`)
+  }
+  // Read now, not from the list of the start: an earlier line or a person may have changed the body.
+  const issue = number <= MAX_NUMBER ? (await host.getIssues([number])).get(number) : undefined
+  if (!issue) throw new Invalid(`into: #${number} is not an issue of ${slug(host.repo)}`)
+  if (issue.state === 'closed') throw new Invalid(`into: #${number} is closed`)
+  if (!issue.trusted) throw new Invalid(`into: #${number} was opened from outside; import the line as its own item`)
+  return issue
+}
+
+/** Adds the line to the issue it names. `planned` holds the bodies a dry run would have written. */
+async function attach(host: HostService, item: ImportItem, planned: Map<number, string>, dryRun: boolean): Promise<Named> {
+  const issue = await findTarget(host, item.into!)
+  const { number } = issue
+  const marker = originMarker(item.origin)
+  const current = planned.get(number) ?? issue.body
+  const body = current ? `${marker}\n${current}` : marker
+  if (body.length > host.limits.body) throw new Invalid(`into: #${number} has no room for another origin`)
+  const comment = intoComment(item, host.limits)
+  checkLength(host, comment)
+  // A trusted comment opening with this origin is from a run that stopped before the body got its marker.
+  const added = (await host.listComments(number)).some(
+    c => c.trusted && readMarkers(c.body).origins.some(origin => sameOrigin(origin, item.origin)),
+  )
+  if (dryRun) planned.set(number, body)
+  else if (added) await host.updateBody(number, body)
+  else {
+    await host.addComment(number, comment)
+    await afterWrite(`The comment was added to #${number}, but its origin was not added to the body.`, host.updateBody(number, body))
+  }
+  return named(issue)
+}
+
+/** What a line of this run or an open issue already did with an origin. */
+type Claim = { issue?: Named } | { failedLine: number }
+
+export async function runImport(deps: Deps, options: ImportOptions, input: string): Promise<ImportModel> {
+  const lines = parseLines(input)
+  const host = await deps.connect(deps.cwd)
+  await readIssueRepository(host)
+
+  // Keyed by the marker, the form origins are compared in. The oldest issue wins.
+  const claims = new Map<string, Claim>()
+  for (const issue of (await host.listOpenIssues()).sort((a, b) => a.number - b.number)) {
+    if (!issue.trusted) continue
+    for (const origin of readMarkers(issue.body).origins) {
+      const key = originMarker(origin)
+      if (!claims.has(key)) claims.set(key, { issue: named(issue) })
+    }
   }
 
-  const notes: string[] = []
-  const [{ items: checkout }, wtReads] = await Promise.all([
-    searchWork(run, root, kind),
-    listWorktrees(run, root).then(w => readWorktrees(run, root, kind, w, notes)),
-  ])
-  const current = overlayWorktrees(checkout, wtReads, notes)
-
-  const byOrigin = new Map<string, string>()
-  for (const it of current) for (const o of it.origins) if (!byOrigin.has(o)) byOrigin.set(o, it.id)
-  const taken = new Set(current.map(it => it.id.toUpperCase()))
-
-  const random = deps.random ?? cryptoRandom
-  const created = isoSecond(deps.now)
-  const prefix = idPrefix(kind)
   const results: ImportResult[] = []
   const ignored = new Set<string>()
+  const planned = new Map<number, string>()
+  let stoppedAt: number | undefined
 
-  for (const p of parseLines(input)) {
-    if ('error' in p) {
-      results.push({ line: p.line, outcome: 'invalid', reason: p.error })
+  for (const parsed of lines) {
+    const { line } = parsed
+    if ('error' in parsed) {
+      results.push({ line, outcome: 'invalid', reason: parsed.error })
       continue
     }
-    p.ignored.forEach(f => ignored.add(f))
-    const { item } = p
-    const existing = byOrigin.get(item.origin)
-    if (existing) {
-      results.push({ line: p.line, outcome: 'skipped', id: existing, origin: item.origin })
+    parsed.ignored.forEach(f => ignored.add(f))
+    const { item } = parsed
+    const { origin } = item
+    const failed = (reason: string) => results.push({ line, outcome: 'failed', origin, reason })
+    if (stoppedAt !== undefined) {
+      failed(`not tried: the run stopped at line ${stoppedAt}`)
       continue
     }
-    if (item.into) {
-      const target = current.find(it => it.id.toUpperCase() === item.into!.toUpperCase())
-      if (!target) {
-        results.push({ line: p.line, outcome: 'invalid', reason: `into: no current work item ${item.into}` })
-        continue
-      }
-      if (target.source) {
-        results.push({ line: p.line, outcome: 'invalid', reason: `into: ${target.id} is read from the worktree of ${target.source.branch}; import there` })
-        continue
-      }
-      // A federated member's path is relative to that member: import from its own folder.
-      if (target.project && target.project.length > 1) {
-        results.push({ line: p.line, outcome: 'invalid', reason: `into: ${target.id} belongs to ${target.project.join('/')}; import from that project's folder` })
-        continue
-      }
-      const file = join(root, target.path)
-      let next: string
-      try {
-        next = attachText(readFileSync(file, 'utf8'), created, item)
-      } catch (e) {
-        results.push({ line: p.line, outcome: 'invalid', reason: `into: ${target.id} was not changed: ${e instanceof Error ? e.message : String(e)}` })
-        continue
-      }
-      if (!options.dryRun) {
-        const tmp = `${file}.ranni-${process.pid}.tmp`
-        writeFileSync(tmp, next)
-        renameSync(tmp, file)
-      }
-      byOrigin.set(item.origin, target.id)
-      results.push({ line: p.line, outcome: 'attached', id: target.id, path: target.path, origin: item.origin })
+    const key = originMarker(origin)
+    const claim = claims.get(key)
+    if (claim) {
+      if ('failedLine' in claim) failed(`not tried: line ${claim.failedLine}, with the same origin, failed`)
+      else results.push({ line, outcome: 'skipped', ...claim.issue, origin })
       continue
     }
-
-    let id = ''
-    for (let i = 0; i < MAX_DRAWS && !id; i++) {
-      const c = `${prefix}-${drawSuffix(random)}`
-      if (!taken.has(c.toUpperCase())) id = c
+    try {
+      const issue = item.into
+        ? await attach(host, item, planned, options.dryRun)
+        : await create(host, item, options.dryRun)
+      claims.set(key, { issue })
+      results.push({ line, outcome: item.into ? 'attached' : 'created', ...issue, origin })
+    } catch (e) {
+      if (e instanceof Invalid) results.push({ line, outcome: 'invalid', reason: e.message })
+      else if (e instanceof HostError) {
+        claims.set(key, { failedLine: line })
+        failed(e.message)
+        if (STOPS.has(e.kind)) stoppedAt = line
+      } else throw e
     }
-    if (!id) throw new RanniError(`Could not draw a free identity after ${MAX_DRAWS} tries.`)
-    taken.add(id.toUpperCase())
-    byOrigin.set(item.origin, id)
-
-    const slug = slugOf(item.title)
-    const path = `${dir}/${slug ? `${id}-${slug}` : id}.md`
-    if (!options.dryRun) {
-      mkdirSync(join(root, dir), { recursive: true })
-      // 'wx' never overwrites: an existing file is a collision the draw missed, not ours to replace.
-      try {
-        writeFileSync(join(root, path), workItemText(id, created, item), { flag: 'wx' })
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new RanniError(`${path} already exists; nothing was overwritten. Run import again.`)
-        throw e
-      }
-    }
-    results.push({ line: p.line, outcome: 'created', id, path, origin: item.origin })
   }
 
-  return {
-    formatVersion: 1,
-    kind,
-    dryRun: options.dryRun,
-    results,
-    ignoredFields: [...ignored].sort(),
-    duplicateIds: duplicateIds(current),
-    notes,
-  }
+  return { formatVersion: 2, dryRun: options.dryRun, results, ignoredFields: [...ignored].sort() }
 }
 
-/** Identities carried by more than one current work item of the same project. Pure. */
-export function duplicateIds(items: WorkItem[]): string[] {
-  const seen = new Map<string, number>()
-  for (const it of items) {
-    const k = [...(it.project ?? []), it.id.toUpperCase()].join('/')
-    seen.set(k, (seen.get(k) ?? 0) + 1)
-  }
-  return [...seen].filter(([, n]) => n > 1).map(([k]) => k).sort()
-}
-
-/** The human report. */
+/** The human report. Origins and field names are written by others. */
 export function renderImport(m: ImportModel): string {
-  const lines: string[] = []
-  const verb = m.dryRun ? 'would create' : 'created'
-  for (const r of m.results) {
-    if (r.outcome === 'created') lines.push(`${verb}  ${r.id}  ${r.path}`)
-    else if (r.outcome === 'skipped') lines.push(`skipped  ${r.origin}  already ${r.id}`)
-    else if (r.outcome === 'attached') lines.push(`${m.dryRun ? 'would attach' : 'attached'}  ${r.origin}  to ${r.id}`)
-    else lines.push(`invalid  line ${r.line}: ${r.reason}`)
-  }
+  const lines = m.results.map(r => {
+    if (r.outcome === 'invalid') return `invalid  line ${r.line}: ${r.reason}`
+    if (r.outcome === 'failed') return `failed  line ${r.line}  ${r.origin}: ${r.reason}`
+    if (r.outcome === 'skipped') return `skipped  ${r.origin}  ${r.id ? `already ${r.id}` : 'same origin as an earlier line'}`
+    if (r.outcome === 'attached') return `${m.dryRun ? 'would attach' : 'attached'}  ${r.origin}  to ${r.id}`
+    return m.dryRun ? `would create  ${r.origin}` : `created  ${r.id}  ${r.url}  ${r.origin}`
+  })
   const count = (o: ImportResult['outcome']) => m.results.filter(r => r.outcome === o).length
-  lines.push(
-    `${count('created')} ${m.dryRun ? 'to create' : 'created'}, ${count('attached') ? `${count('attached')} ${m.dryRun ? 'to attach' : 'attached'}, ` : ''}${count('skipped')} skipped, ${count('invalid')} invalid.`,
-  )
+  const counts = [
+    `${count('created')} ${m.dryRun ? 'to create' : 'created'}`,
+    ...(count('attached') ? [`${count('attached')} ${m.dryRun ? 'to attach' : 'attached'}`] : []),
+    `${count('skipped')} skipped`,
+    `${count('invalid')} invalid`,
+    ...(count('failed') ? [`${count('failed')} failed`] : []),
+  ]
+  lines.push(`${counts.join(', ')}.`)
   if (m.ignoredFields.length) lines.push(`Ignored fields the contract does not name: ${m.ignoredFields.join(', ')}.`)
-  if (m.duplicateIds.length) lines.push(`Identities on more than one work item: ${m.duplicateIds.join(', ')}.`)
-  for (const n of m.notes) lines.push(n)
-  return lines.join('\n') + '\n'
+  if (m.dryRun) lines.push('Dry run: nothing was written.')
+  return lines.map(printable).join('\n') + '\n'
 }

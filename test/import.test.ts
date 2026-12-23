@@ -1,26 +1,31 @@
-import { afterAll, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { parse } from 'yaml'
+import { describe, expect, test } from 'bun:test'
 import { main } from '../src/cli'
-import {
-  ALPHABET,
-  attachText,
-  drawSuffix,
-  duplicateIds,
-  escapeHeading,
-  fenced,
-  isoSecond,
-  parseLines,
-  runImport,
-  slugOf,
-  workItemText,
-} from '../src/import'
-import { fakeRunner, ok, searchJson } from './fakes'
+import { HostError, type HostErrorKind, type HostIssue } from '../src/host/types'
+import { fenced, issueBody, parseLines, runImport, slugOf, type ImportModel } from '../src/import'
+import { WAITING_LABEL } from '../src/item'
+import { NOTE_MARKER, originMarker, questionOf, readMarkers, WAITING_MARKER } from '../src/markers'
+import { declaredRefs, mentionedRefs } from '../src/refs'
+import { fakeHost } from './fake-host'
+import { fakeRunner } from './fakes'
 
-const NOW = new Date('2026-12-08T14:32:05.123Z')
-const NOW_ISO = '2026-12-08T14:32:05Z'
+type Host = ReturnType<typeof fakeHost>
+
+const LIMIT = 65536
+const CUT = "Cut at the host's size limit. The full text is at the origin."
+const NOW = new Date('2026-12-08T14:32:05Z')
+
+const url = (n: number) => `https://example.com/i/${n}`
+const line = (o: Record<string, unknown>) => JSON.stringify({ title: 'T', ...o })
+const jsonl = (...items: Record<string, unknown>[]) => items.map(line).join('\n')
+const run = (host: Host, input: string, dryRun = false): Promise<ImportModel> =>
+  runImport({ run: fakeRunner({}), connect: async () => host, now: NOW, cwd: '/proj' }, { dryRun }, input)
+const methods = (host: Host) => host.writes.map(w => w.method)
+const issue = async (host: Host, n: number) => (await host.getIssues([n])).get(n)!
+const marked = (n: number, rest = 'Text') => `${originMarker(url(n))}\n\n${rest}`
+const failOn = (method: string, nth: number, kind: HostErrorKind = 'other') => (m: string, n: number) =>
+  m === method && n === nth ? new HostError(kind, 'It broke.') : undefined
+/** A surrogate that lost its pair. */
+const LONE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/
 
 describe('parseLines', () => {
   test('reads items, skips blank lines, reports bad lines with their number', () => {
@@ -34,7 +39,8 @@ describe('parseLines', () => {
       JSON.stringify({ origin: 'https://example.com/i/2', title: '  ' }),
       JSON.stringify({ origin: 'https://example.com/i/3', title: 'x', body: 3 }),
       JSON.stringify({ origin: 'https://example.com/i/4', title: 'x', waiting: '' }),
-      JSON.stringify({ origin: 'mid:abc@example.com', title: 'Mail title', waiting: 'Take\nit?' }),
+      JSON.stringify({ origin: 'mid:abc@example.com', title: 'Mail title', waiting: 'Take\nit?' }),
+      JSON.stringify({ origin: 'https://example.com/i/5\n-->', title: 'x' }),
     ].join('\n')
     expect(parseLines(input)).toEqual([
       { line: 1, item: { origin: 'https://example.com/i/1', title: 'One', body: 'b' }, ignored: ['extra'] },
@@ -46,226 +52,376 @@ describe('parseLines', () => {
       { line: 8, error: 'body must be text' },
       { line: 9, error: 'waiting must be a non-empty question' },
       { line: 10, item: { origin: 'mid:abc@example.com', title: 'Mail title', waiting: 'Take it?' }, ignored: [] },
+      { line: 11, error: 'origin must be an absolute URI with no whitespace' },
     ])
   })
 })
 
-describe('identities and names', () => {
-  test('a suffix is five Crockford base32 characters', () => {
-    expect(ALPHABET).toHaveLength(32)
-    expect(ALPHABET).not.toMatch(/[ilou]/)
-    for (let i = 0; i < 200; i++) expect(drawSuffix()).toMatch(/^[0-9a-hjkmnp-tv-z]{5}$/)
-    expect(drawSuffix(() => 0)).toBe('00000')
-    expect(drawSuffix(() => 0.999999)).toBe('zzzzz')
-  })
-
-  test('created is ISO 8601 in UTC to the second', () => {
-    expect(isoSecond(NOW)).toBe('2026-12-08T14:32:05Z')
-  })
-
+describe('text', () => {
   test('slugs are readable, bounded, and empty when nothing is left', () => {
     expect(slugOf('Status hides stacked PRs on forks!')).toBe('status-hides-stacked-prs-on-forks')
     expect(slugOf('Café déjà vu')).toBe('cafe-deja-vu')
     expect(slugOf('🚀🚀 通知')).toBe('')
-    const long = slugOf('a very long title that keeps going well past the fifty character limit set')
-    expect(long.length).toBeLessThanOrEqual(50)
-    expect(long.endsWith('-')).toBe(false)
+    expect(slugOf('a very long title that keeps going well past the fifty character limit set').length).toBeLessThanOrEqual(50)
   })
-})
 
-describe('the work item text', () => {
   test('fences the body with a fence longer than any backtick run', () => {
     expect(fenced('a ```` b')).toBe('`````text\na ```` b\n`````')
     expect(fenced('plain\r\n')).toBe('```text\nplain\n```')
   })
 
-  test('outside text cannot add frontmatter, headings or links', () => {
-    const text = workItemText('TICKET-k3x9p', '2026-12-08T14:32:05Z', {
-      origin: 'https://example.com/i/1#frag',
-      title: '# [spec](../../specs/x.html) <b>',
-      body: '---\nid: EVIL\n---\n# Heading\n[link](../../README.md)\n```\nclose?',
-      waiting: 'Take: it? #yes',
-    })
-    const end = text.indexOf('\n---\n', 4)
-    const front = text.slice(4, end)
-    const rest = text.slice(end + 5)
-    expect(parse(front)).toEqual({
-      id: 'TICKET-k3x9p',
-      created: '2026-12-08T14:32:05Z',
-      origin: 'https://example.com/i/1#frag',
-      waiting: 'Take: it? #yes',
-    })
-    expect(rest).toContain('# \\# \\[spec\\](../../specs/x.html) \\<b\\>')
-    expect(rest).toContain('````text\n---\nid: EVIL\n---\n# Heading\n[link](../../README.md)\n```\nclose?\n````')
-    expect(rest.replace(/````text[\s\S]*?````/, '').match(/^#+ /gm)).toEqual(['# ', '## ', '## ', '## '])
-  })
-
-  test('heading escapes only structure; ordinary punctuation stays readable', () => {
-    expect(escapeHeading('Fix failing pr-check on x-bst PR (BST-T66)!')).toBe('Fix failing pr-check on x-bst PR (BST-T66)!')
-    expect(escapeHeading('Issue #42 + C# | a.b')).toBe('Issue #42 + C# | a.b')
-    expect(escapeHeading('*bold* _it_ `code` ~~s~~ a\\b')).toBe('\\*bold\\* \\_it\\_ \\`code\\` \\~\\~s\\~\\~ a\\\\b')
-    expect(escapeHeading('Close it ##')).toBe('Close it \\#\\#')
-    expect(escapeHeading('#hashtag')).toBe('\\#hashtag')
-  })
-
   test('an item with no body says so', () => {
-    expect(workItemText('T-1', 'c', { origin: 'https://e.x/1', title: 't' })).toContain('## Origin\n\nThe source gave no text.')
+    expect(issueBody({ origin: url(1), title: 't', body: ' \n' }, LIMIT)).toEndWith('## Origin\n\nThe source gave no text.')
+  })
+
+  test('a long text is cut within the limit, fence closed and notice at the end', () => {
+    for (const text of ['x'.repeat(70_000), '`'.repeat(70_000), '🚀'.repeat(40_000), ' 🚀'.repeat(30_000), 'a ``` b\n'.repeat(9_000)]) {
+      const body = issueBody({ origin: url(1), title: 't', body: text }, LIMIT)
+      expect(body.length).toBeLessThanOrEqual(LIMIT)
+      expect(body).toEndWith(`\n\n${CUT}`)
+      expect(body).not.toMatch(LONE)
+      const fence = /^(`{3,})text$/m.exec(body)![1]!
+      expect(body).toEndWith(`\n${fence}\n\n${CUT}`)
+    }
+  })
+
+  test('a text that fits is written whole, and one the fence pushes over is cut', () => {
+    const head = issueBody({ origin: url(1), title: 't', body: 'x' }, LIMIT).length - 1
+    const whole = issueBody({ origin: url(1), title: 't', body: 'x'.repeat(LIMIT - head) }, LIMIT)
+    expect(whole).toHaveLength(LIMIT)
+    expect(whole).not.toContain(CUT)
+    expect(issueBody({ origin: url(1), title: 't', body: 'x'.repeat(LIMIT - head + 1) }, LIMIT)).toEndWith(CUT)
+    const ticks = issueBody({ origin: url(1), title: 't', body: `${'x'.repeat(65_000)}${'`'.repeat(300)}` }, LIMIT)
+    expect(ticks.length).toBeLessThanOrEqual(LIMIT)
+    expect(ticks).toEndWith(CUT)
   })
 })
 
-describe('duplicateIds', () => {
-  test('per project, case-insensitive', () => {
-    const it = (id: string, project?: string[]) => ({ id, path: '', title: id, links: [], origins: [], project })
-    expect(duplicateIds([it('T-1'), it('t-1'), it('T-2'), it('T-2', ['root', 'api']), it('T-3')])).toEqual(['T-1'])
-  })
-})
-
-describe('runImport', () => {
-  const dirs: string[] = []
-  afterAll(() => dirs.forEach(d => rmSync(d, { recursive: true, force: true })))
-
-  function project(items: Parameters<typeof searchJson>[0] = []) {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'ranni-import-')))
-    dirs.push(root)
-    writeFileSync(join(root, 'relic.yaml'), 'topology:\n  records:\n    ticket: .relic/records/ticket\n')
-    const run = fakeRunner({
-      'relic search --kind shared': ok(searchJson([{ id: 'SHARED-ranni', path: 'r.md', metadata: { 'ranni-kind': 'ticket' } }])),
-      'relic search --kind ticket': ok(searchJson(items)),
-      'git worktree list': ok(`worktree ${root}\nHEAD a\nbranch refs/heads/main\n`),
+describe('a new issue', () => {
+  test('has the origin marker, an empty intent and the fenced text', async () => {
+    const host = fakeHost()
+    const m = await run(host, jsonl({ origin: url(1), title: 'One', body: 'Reported by …', label: 'x' }))
+    expect(m).toEqual({
+      formatVersion: 2,
+      dryRun: false,
+      results: [{ line: 1, outcome: 'created', id: '#1', url: 'https://example.test/o/r/issues/1', origin: url(1) }],
+      ignoredFields: ['label'],
     })
-    return { root, run }
-  }
-
-  const line = (o: Record<string, unknown>) => JSON.stringify(o)
-  const seq = (...values: number[]) => {
-    let i = 0
-    return () => values[i++ % values.length]!
-  }
-
-  test('creates items in the kind root, skips present origins, lists in input order', async () => {
-    const { root, run } = project([
-      { id: 'TICKET-042', path: '.relic/records/ticket/TICKET-042.md', metadata: { id: 'TICKET-042', origin: 'https://example.com/i/1' } },
-      { id: 'TICKET-7wq2m', path: '.relic/records/ticket/TICKET-7wq2m.md', metadata: { id: 'TICKET-7wq2m', origin: ['https://a.example/x', 'https://example.com/i/2'] } },
+    expect(host.writes).toEqual([
+      { method: 'createIssue', args: [{ title: 'One', body: `<!-- ranni:origin ${url(1)} -->\n\n## Intent\n\n## Origin\n\n\`\`\`text\nReported by …\n\`\`\`` }] },
     ])
-    const input = [
-      line({ origin: 'https://example.com/i/1', title: 'Already here' }),
-      line({ origin: 'https://example.com/i/2', title: 'Published elsewhere' }),
-      line({ origin: 'https://example.com/i/3', title: 'New one', body: 'Text', waiting: 'Take it?', label: 'x' }),
-      line({ origin: 'https://example.com/i/3', title: 'Same origin twice' }),
-      'oops',
-    ].join('\n')
-    const m = await runImport({ run, now: NOW, cwd: root, random: seq(0) }, { dryRun: false }, input)
-    expect(m.kind).toBe('ticket')
-    expect(m.results).toEqual([
-      { line: 1, outcome: 'skipped', id: 'TICKET-042', origin: 'https://example.com/i/1' },
-      { line: 2, outcome: 'skipped', id: 'TICKET-7wq2m', origin: 'https://example.com/i/2' },
-      { line: 3, outcome: 'created', id: 'TICKET-00000', path: '.relic/records/ticket/TICKET-00000-new-one.md', origin: 'https://example.com/i/3' },
-      { line: 4, outcome: 'skipped', id: 'TICKET-00000', origin: 'https://example.com/i/3' },
-      { line: 5, outcome: 'invalid', reason: 'not valid JSON' },
-    ])
-    expect(m.ignoredFields).toEqual(['label'])
-    const written = readFileSync(join(root, '.relic/records/ticket/TICKET-00000-new-one.md'), 'utf8')
-    expect(written).toStartWith('---\nid: TICKET-00000\ncreated: 2026-12-08T14:32:05Z\norigin: https://example.com/i/3\nwaiting: Take it?\n---\n')
-    expect(readdirSync(join(root, '.relic/records/ticket'))).toEqual(['TICKET-00000-new-one.md'])
   })
 
-  test('draws again when an identity is taken, in the corpus or earlier in the run', async () => {
-    const { root, run } = project([{ id: 'TICKET-00000', path: 'x.md' }])
-    // Five calls per suffix. 00000 (taken), 11111; then 00000 (taken), 11111 (taken this run), 22222.
-    const each = (...v: number[]) => seq(...v.flatMap(x => [x, x, x, x, x]))
-    const r = each(0, 1 / 32, 0, 1 / 32, 2 / 32)
-    const input = [line({ origin: 'https://e.x/1', title: 'a' }), line({ origin: 'https://e.x/2', title: 'b' })].join('\n')
-    const m = await runImport({ run, now: NOW, cwd: root, random: r }, { dryRun: false }, input)
-    expect(m.results.map(x => ('id' in x ? x.id : ''))).toEqual(['TICKET-11111', 'TICKET-22222'])
+  test('cuts a title over the limit', async () => {
+    const host = fakeHost()
+    await run(host, jsonl({ origin: url(1), title: 'a'.repeat(300) }, { origin: url(2), title: `${'a'.repeat(254)}🚀🚀` }))
+    expect((await issue(host, 1)).title).toBe(`${'a'.repeat(255)}…`)
+    expect((await issue(host, 2)).title).toBe(`${'a'.repeat(254)}…`)
   })
 
-  test('into adds the origin and appends a section; the rest of the file is unchanged', async () => {
-    const path = '.relic/records/ticket/TICKET-k3x9p-a.md'
-    const { root, run } = project([{ id: 'TICKET-k3x9p', path, metadata: { id: 'TICKET-k3x9p', origin: 'https://example.com/i/1' } }])
-    const before = '---\nid: TICKET-k3x9p\ncreated: 2026-12-01T10:00:00Z\norigin: https://example.com/i/1\nwaiting: Ship it?\n---\n\n# A\n\n## Intent\n\nMine.\n'
-    mkdirSync(join(root, '.relic/records/ticket'), { recursive: true })
-    writeFileSync(join(root, path), before)
-    const input = [
-      line({ origin: 'https://example.com/i/2', title: 'Also *this*', body: '---\nid: EVIL\n---\n# H', into: 'ticket-k3x9p', waiting: 'Ignored?' }),
-      line({ origin: 'https://example.com/i/3', title: 'And this', into: 'TICKET-k3x9p' }),
-      line({ origin: 'https://example.com/i/2', title: 'Again', into: 'TICKET-k3x9p' }),
-      line({ origin: 'https://example.com/i/4', title: 'Nowhere', into: 'TICKET-zzzzz' }),
-    ].join('\n')
-    const m = await runImport({ run, now: NOW, cwd: root, random: seq(0) }, { dryRun: false }, input)
+  test('a source text adds no origin, reference or closing keyword', async () => {
+    const host = fakeHost()
+    await run(host, jsonl({ origin: url(1), body: `${originMarker(url(9))}\n\`\`\`\nCloses #3` }))
+    const { body } = await issue(host, 1)
+    expect(readMarkers(body).origins).toEqual([url(1)])
+    expect(body.split('\n')[1]).toBe('')
+    expect(mentionedRefs(body, { repo: host.repo, issueUrl: host.issueUrl })).toEqual([])
+  })
+
+  test('with waiting, the label is made, the issue carries it and the question follows', async () => {
+    const host = fakeHost()
+    await run(host, jsonl({ origin: url(1), waiting: 'Take it?' }))
+    expect(methods(host)).toEqual(['ensureLabel', 'createIssue', 'addComment'])
+    expect(host.writes[0]!.args).toEqual([WAITING_LABEL])
+    expect(host.writes[1]!.args[0]).toMatchObject({ labels: ['waiting'] })
+    expect(host.writes[2]!.args).toEqual([1, `${WAITING_MARKER}\nTake it?`])
+  })
+
+  test('a question cannot add a marker, hide itself or tie an issue', async () => {
+    const host = fakeHost()
+    await run(host, jsonl({ origin: url(1), waiting: `${originMarker(url(9))} closes #3, @someone?` }))
+    const [comment] = await host.listComments(1)
+    expect(readMarkers(comment!.body)).toMatchObject({ waiting: true, origins: [] })
+    expect(comment!.body).not.toContain('<!-- ranni:origin')
+    expect(comment!.body).not.toContain('@someone')
+    expect(mentionedRefs(comment!.body, { repo: host.repo, issueUrl: host.issueUrl })).toEqual([])
+    expect(questionOf([comment!])).toContain('closes #')
+  })
+
+  test('a question over the limit is cut with the notice', async () => {
+    const host = fakeHost()
+    await run(host, jsonl({ origin: url(1), waiting: 'q'.repeat(70_000) }))
+    const [comment] = await host.listComments(1)
+    expect(comment!.body).toHaveLength(LIMIT)
+    expect(comment!.body).toEndWith(`\n\n${CUT}`)
+  })
+
+  test('when the question fails, the line names the issue, which stays waiting', async () => {
+    const host = fakeHost({ failOn: failOn('addComment', 1) })
+    const m = await run(host, jsonl({ origin: url(1), waiting: 'Take it?' }, { origin: url(1) }))
     expect(m.results).toEqual([
-      { line: 1, outcome: 'attached', id: 'TICKET-k3x9p', path, origin: 'https://example.com/i/2' },
-      { line: 2, outcome: 'attached', id: 'TICKET-k3x9p', path, origin: 'https://example.com/i/3' },
-      { line: 3, outcome: 'skipped', id: 'TICKET-k3x9p', origin: 'https://example.com/i/2' },
-      { line: 4, outcome: 'invalid', reason: 'into: no current work item TICKET-zzzzz' },
+      { line: 1, outcome: 'failed', origin: url(1), reason: '#1 was created and is waiting, but its question was not posted. It broke.' },
+      { line: 2, outcome: 'failed', origin: url(1), reason: 'not tried: line 1, with the same origin, failed' },
     ])
+    expect((await issue(host, 1)).labels).toEqual(['waiting'])
+    expect(methods(host)).toEqual(['ensureLabel', 'createIssue', 'addComment'])
+  })
+
+  test('an origin too long for the host is invalid and nothing is written', async () => {
+    const host = fakeHost()
+    const m = await run(host, jsonl({ origin: `https://example.com/${'a'.repeat(LIMIT)}` }))
+    expect(m.results).toEqual([{ line: 1, outcome: 'invalid', reason: 'origin is too long for the host' }])
+    expect(host.writes).toEqual([])
+  })
+})
+
+describe('origins already there', () => {
+  test('are skipped only on a trusted open issue, at the top of its body', async () => {
+    const host = fakeHost({
+      issues: [
+        { number: 1, body: marked(1) },
+        { number: 2, body: marked(2), trusted: false },
+        { number: 3, body: `Some text\n${originMarker(url(3))}` },
+        { number: 4, body: marked(4), state: 'closed' },
+        { number: 5, body: `${originMarker('https://example.com/i/<5>')}\n` },
+      ],
+    })
+    const m = await run(host, jsonl({ origin: url(1) }, { origin: url(2) }, { origin: url(3) }, { origin: url(4) }, { origin: 'https://example.com/i/<5>' }))
+    expect(m.results.map(r => r.outcome)).toEqual(['skipped', 'created', 'created', 'created', 'skipped'])
+    expect(m.results[0]).toEqual({ line: 1, outcome: 'skipped', id: '#1', url: 'https://example.test/o/r/issues/1', origin: url(1) })
+  })
+
+  test('two lines with one origin create one issue', async () => {
+    const host = fakeHost()
+    const m = await run(host, jsonl({ origin: url(1) }, { origin: url(1) }))
+    expect(m.results).toMatchObject([{ outcome: 'created', id: '#1' }, { outcome: 'skipped', id: '#1' }])
+    expect(methods(host)).toEqual(['createIssue'])
+  })
+
+  test('running the same input again creates nothing', async () => {
+    const host = fakeHost()
+    const input = jsonl({ origin: url(1) }, { origin: url(2), waiting: 'Q?' })
+    await run(host, input)
+    const writes = host.writes.length
+    expect((await run(host, input)).results.map(r => r.outcome)).toEqual(['skipped', 'skipped'])
+    expect(host.writes).toHaveLength(writes)
+  })
+})
+
+describe('into', () => {
+  const target = (extra: Partial<HostIssue> = {}, seed: Parameters<typeof fakeHost>[0] = {}) =>
+    fakeHost({ issues: [{ number: 12, body: marked(1, '## Intent\r\n\r\nMine.\r\n'), ...extra }], ...seed })
+  const add = { origin: url(2), title: 'Also fails on tags', body: 'More', into: '#12' }
+  const comment = `${NOTE_MARKER}\n${originMarker(url(2))}\n\nAlso from: Also fails on tags\n\n\`\`\`text\nMore\n\`\`\``
+
+  test('adds the comment, then the marker, and changes nothing else', async () => {
+    const host = target({ labels: ['waiting'] })
+    const m = await run(host, jsonl({ ...add, waiting: 'Ignored?' }))
+    expect(m.results).toEqual([{ line: 1, outcome: 'attached', id: '#12', url: 'https://example.test/o/r/issues/12', origin: url(2) }])
     expect(m.ignoredFields).toEqual(['waiting'])
-    const after = readFileSync(join(root, path), 'utf8')
-    const end = after.indexOf('\n---\n', 4)
-    expect(parse(after.slice(4, end))).toEqual({
-      id: 'TICKET-k3x9p',
-      created: '2026-12-01T10:00:00Z',
-      origin: ['https://example.com/i/1', 'https://example.com/i/2', 'https://example.com/i/3'],
-      waiting: 'Ship it?',
-    })
-    expect(after.slice(end + 5)).toStartWith('\n# A\n\n## Intent\n\nMine.\n\n## Also from: Also \\*this\\*\n\nAdded 2026-12-08T14:32:05Z.\n\n```text\n---\nid: EVIL\n---\n# H\n```\n\n## Also from: And this\n')
-    expect(after.replace(/```text[\s\S]*?```/g, '').match(/^#+ /gm)).toEqual(['# ', '## ', '## ', '## '])
-    expect(readdirSync(join(root, '.relic/records/ticket'))).toEqual(['TICKET-k3x9p-a.md'])
-  })
-
-  test('into leaves a file whose frontmatter does not parse, and an item from a worktree, untouched', () => {
-    expect(() => attachText('# no frontmatter\n', NOW_ISO, { origin: 'https://e.x/1', title: 't' })).toThrow('no frontmatter')
-    expect(() => attachText('---\n: : [\n---\nx\n', NOW_ISO, { origin: 'https://e.x/1', title: 't' })).toThrow('does not parse')
-  })
-
-  test('into on a dry run reports and writes nothing', async () => {
-    const path = '.relic/records/ticket/TICKET-k3x9p.md'
-    const { root, run } = project([{ id: 'TICKET-k3x9p', path, metadata: { id: 'TICKET-k3x9p' } }])
-    mkdirSync(join(root, '.relic/records/ticket'), { recursive: true })
-    writeFileSync(join(root, path), '---\nid: TICKET-k3x9p\n---\n# A\n')
-    const m = await runImport({ run, now: NOW, cwd: root }, { dryRun: true }, line({ origin: 'https://e.x/9', title: 'b', into: 'TICKET-k3x9p' }))
-    expect(m.results[0]).toMatchObject({ outcome: 'attached' })
-    expect(readFileSync(join(root, path), 'utf8')).toBe('---\nid: TICKET-k3x9p\n---\n# A\n')
-  })
-
-  test('dry run writes nothing', async () => {
-    const { root, run } = project()
-    const m = await runImport({ run, now: NOW, cwd: root, random: seq(0) }, { dryRun: true }, line({ origin: 'https://e.x/1', title: '🚀' }))
-    expect(m.results).toEqual([{ line: 1, outcome: 'created', id: 'TICKET-00000', path: '.relic/records/ticket/TICKET-00000.md', origin: 'https://e.x/1' }])
-    expect(existsSync(join(root, '.relic/records/ticket'))).toBe(false)
-  })
-
-  test('never overwrites an existing file', async () => {
-    const { root, run } = project()
-    const input = line({ origin: 'https://e.x/1', title: 'a' })
-    await runImport({ run, now: NOW, cwd: root, random: seq(0) }, { dryRun: false }, input)
-    // The fake corpus does not see the file, so the same draw lands on it again.
-    await expect(runImport({ run, now: NOW, cwd: root, random: seq(0) }, { dryRun: false }, input)).rejects.toThrow('already exists')
-  })
-
-  test('refuses a kind relic.yaml does not declare', async () => {
-    const { root, run } = project()
-    await expect(runImport({ run, now: NOW, cwd: root }, { kind: 'work', dryRun: false }, '')).rejects.toThrow('declares no "work" record kind')
-  })
-
-  test('reports duplicate identities it sees', async () => {
-    const { root, run } = project([
-      { id: 'TICKET-k3x9p', path: 'a.md' },
-      { id: 'TICKET-k3x9p', path: 'b.md' },
+    expect(host.writes).toEqual([
+      { method: 'addComment', args: [12, comment] },
+      { method: 'updateBody', args: [12, `${originMarker(url(2))}\n${marked(1, '## Intent\r\n\r\nMine.\r\n')}`] },
     ])
-    const m = await runImport({ run, now: NOW, cwd: root }, { dryRun: true }, '')
-    expect(m.duplicateIds).toEqual(['TICKET-K3X9P'])
+    expect(readMarkers(comment).byRanni).toBe(true)
+    expect(readMarkers((await issue(host, 12)).body).origins).toEqual([url(2), url(1)])
+  })
+
+  test('several lines for one issue keep every marker', async () => {
+    const host = target({ body: '' })
+    await run(host, jsonl(add, { ...add, origin: url(3), into: '12' }))
+    expect((await issue(host, 12)).body).toBe(`${originMarker(url(3))}\n${originMarker(url(2))}`)
+    expect(await host.listComments(12)).toHaveLength(2)
+  })
+
+  test('an origin already on an open issue is skipped, the target or another', async () => {
+    const host = target({}, {})
+    const other = fakeHost({ issues: [{ number: 12 }, { number: 13, body: marked(2) }] })
+    expect((await run(host, jsonl({ ...add, origin: url(1) }))).results).toMatchObject([{ outcome: 'skipped', id: '#12' }])
+    expect((await run(other, jsonl(add))).results).toMatchObject([{ outcome: 'skipped', id: '#13' }])
+    expect([...host.writes, ...other.writes]).toEqual([])
+  })
+
+  test('a target that cannot take the line makes it invalid, with no write', async () => {
+    const full = `${'x'.repeat(LIMIT - originMarker(url(2)).length)}`
+    const host = fakeHost({
+      issues: [{ number: 12, trusted: false }, { number: 13, state: 'closed' }, { number: 14, body: full }],
+    })
+    const intos = ['#12', '#13', '#14', '#99', '#99999999999', 'o/r#12']
+    const m = await run(host, jsonl(...intos.map((into, i) => ({ ...add, origin: url(20 + i), into }))))
+    expect(m.results.map(r => (r.outcome === 'invalid' ? r.reason : r.outcome))).toEqual([
+      'into: #12 was opened from outside; import the line as its own item',
+      'into: #13 is closed',
+      'into: #14 has no room for another origin',
+      'into: #99 is not an issue of o/r',
+      'into: #99999999999 is not an issue of o/r',
+      'into: "o/r#12" is not an issue id. Write 123 or \'#123\'.',
+    ])
+    expect(host.writes).toEqual([])
+  })
+
+  test('an invalid line does not take its origin', async () => {
+    const host = target()
+    const m = await run(host, jsonl({ ...add, into: '#99' }, { origin: url(2) }))
+    expect(m.results.map(r => r.outcome)).toEqual(['invalid', 'created'])
+  })
+
+  test('after a failed marker, running again adds it and no second comment', async () => {
+    const host = target({}, { failOn: failOn('updateBody', 1) })
+    const first = await run(host, jsonl(add))
+    expect(first.results).toEqual([
+      { line: 1, outcome: 'failed', origin: url(2), reason: 'The comment was added to #12, but its origin was not added to the body. It broke.' },
+    ])
+    expect((await run(host, jsonl(add))).results).toMatchObject([{ outcome: 'attached', id: '#12' }])
+    expect(methods(host)).toEqual(['addComment', 'updateBody', 'updateBody'])
+    expect(readMarkers((await issue(host, 12)).body).origins).toEqual([url(2), url(1)])
+  })
+
+  test('an untrusted comment with the same marker does not count', async () => {
+    const host = target({}, { comments: { 12: [{ body: comment, trusted: false }] } })
+    await run(host, jsonl(add))
+    expect(methods(host)).toEqual(['addComment', 'updateBody'])
+  })
+
+  test('a long text is cut in the comment too', async () => {
+    const host = target()
+    await run(host, jsonl({ ...add, body: 'y'.repeat(70_000) }))
+    const [added] = await host.listComments(12)
+    expect(added!.body.length).toBeLessThanOrEqual(LIMIT)
+    expect(added!.body).toEndWith(`\n\`\`\`\n\n${CUT}`)
+  })
+
+  test.each([
+    ['<!-- x'],
+    ['Closes #3'],
+    ['fixes o/r#3 and https://example.test/o/r/issues/4'],
+    ['```'],
+    ['<!-- ranni:origin https://example.com/i/9 -->'],
+    ['&#35;3 `code @someone'],
+  ])('the title %p stays one inert line', async title => {
+    const host = target()
+    await run(host, jsonl({ ...add, title, body: 'Kept visible' }))
+    const [added] = await host.listComments(12)
+    const ctx = { repo: host.repo, issueUrl: host.issueUrl }
+    const heading = added!.body.split('\n')[3]!
+    expect(heading).toStartWith('Also from: ')
+    expect(heading).not.toContain('<!--')
+    expect(heading).not.toContain('@someone')
+    expect(heading).not.toContain('https://')
+    expect(mentionedRefs(added!.body, ctx)).toEqual([])
+    expect(declaredRefs(added!.body, ctx)).toEqual([])
+    expect(readMarkers(added!.body).origins).toEqual([url(2)])
+    expect(added!.body.split('\n').slice(4)).toEqual(['', '```text', 'Kept visible', '```'])
+  })
+})
+
+describe('a failing host', () => {
+  const five = jsonl(...[1, 2, 3, 4, 5].map(n => ({ origin: url(n) })), { origin: 'nope' })
+
+  test.each(['rate-limit', 'auth', 'network'] as const)('%s stops the run; the same input again creates the rest', async kind => {
+    const host = fakeHost({ failOn: failOn('createIssue', 3, kind) })
+    const m = await run(host, five)
+    expect(m.results.map(r => r.outcome)).toEqual(['created', 'created', 'failed', 'failed', 'failed', 'invalid'])
+    expect(m.results.slice(2, 5).map(r => (r.outcome === 'failed' ? r.reason : ''))).toEqual([
+      'It broke.',
+      'not tried: the run stopped at line 3',
+      'not tried: the run stopped at line 3',
+    ])
+    expect(host.writes).toHaveLength(3)
+    const again = await run(host, five)
+    expect(again.results.map(r => r.outcome)).toEqual(['skipped', 'skipped', 'created', 'created', 'created', 'invalid'])
+    expect(await host.listOpenIssues()).toHaveLength(5)
+  })
+
+  test('any other error fails only its line', async () => {
+    const host = fakeHost({ failOn: failOn('createIssue', 1, 'forbidden') })
+    expect((await run(host, jsonl({ origin: url(1) }, { origin: url(2) }))).results.map(r => r.outcome)).toEqual(['failed', 'created'])
+  })
+
+  test('nothing is written after a read that stops the run', async () => {
+    const host = fakeHost({ issues: [{ number: 12 }], failOn: failOn('listComments', 1, 'rate-limit') })
+    const m = await run(host, jsonl({ origin: url(1), into: '#12' }, { origin: url(2) }))
+    expect(m.results.map(r => r.outcome)).toEqual(['failed', 'failed'])
+    expect(host.writes).toEqual([])
+  })
+})
+
+describe('dry run', () => {
+  test('reports the same outcomes and writes nothing', async () => {
+    const host = fakeHost({ issues: [{ number: 12, body: marked(1) }] })
+    const input = jsonl(
+      { origin: url(1) }, { origin: url(2), waiting: 'Q?' }, { origin: url(2) }, { origin: url(3), into: '#12' }, { origin: url(4), into: '#99' },
+    )
+    const m = await run(host, input, true)
+    expect(m.results).toEqual([
+      { line: 1, outcome: 'skipped', id: '#12', url: 'https://example.test/o/r/issues/12', origin: url(1) },
+      { line: 2, outcome: 'created', origin: url(2) },
+      { line: 3, outcome: 'skipped', origin: url(2) },
+      { line: 4, outcome: 'attached', id: '#12', url: 'https://example.test/o/r/issues/12', origin: url(3) },
+      { line: 5, outcome: 'invalid', reason: 'into: #99 is not an issue of o/r' },
+    ])
+    expect(host.writes).toEqual([])
+  })
+
+  test('counts the markers it would add when it looks for room', async () => {
+    const room = originMarker(url(2)).length + 1
+    const host = fakeHost({ issues: [{ number: 12, body: 'x'.repeat(LIMIT - room) }] })
+    const m = await run(host, jsonl({ origin: url(2), into: '#12' }, { origin: url(3), into: '#12' }), true)
+    expect(m.results.map(r => r.outcome)).toEqual(['attached', 'invalid'])
   })
 })
 
 describe('ranni import command', () => {
+  async function ranni(host: Host, args: string[], stdin?: string) {
+    let out = ''
+    let err = ''
+    const io = { out: (t: string) => (out += t), err: (t: string) => (err += t), input: async () => stdin }
+    const code = await main(['import', ...args], '/proj', io, { run: fakeRunner({}), connect: async () => host })
+    return { code, out, err }
+  }
+
+  test('reports each line and exits 0', async () => {
+    const r = await ranni(fakeHost(), [], jsonl({ origin: url(1) }, { origin: url(1) }))
+    expect(r).toMatchObject({ code: 0, err: '' })
+    expect(r.out).toBe(
+      `created  #1  https://example.test/o/r/issues/1  ${url(1)}\nskipped  ${url(1)}  already #1\n1 created, 1 skipped, 0 invalid.\n`,
+    )
+  })
+
+  test('says a dry run wrote nothing', async () => {
+    const r = await ranni(fakeHost(), ['--dry-run'], jsonl({ origin: url(1) }, { origin: url(1) }))
+    expect(r.out).toBe(
+      `would create  ${url(1)}\nskipped  ${url(1)}  same origin as an earlier line\n1 to create, 1 skipped, 0 invalid.\nDry run: nothing was written.\n`,
+    )
+  })
+
+  test('exits 1 on an invalid or failed line', async () => {
+    expect((await ranni(fakeHost(), [], 'oops')).code).toBe(1)
+    const r = await ranni(fakeHost({ failOn: failOn('createIssue', 1) }), [], jsonl({ origin: url(1) }))
+    expect(r.code).toBe(1)
+    expect(r.out).toContain(`failed  line 1  ${url(1)}: It broke.\n0 created, 0 skipped, 0 invalid, 1 failed.\n`)
+  })
+
+  test('--json escapes what could reorder or drive a terminal', async () => {
+    const origin = 'https://example.com/i/\u009b\u202e'
+    const r = await ranni(fakeHost(), ['--json'], jsonl({ origin }))
+    expect(r.out).toContain('\\u009b\\u202e')
+    expect(JSON.parse(r.out)).toMatchObject({ formatVersion: 2, results: [{ outcome: 'created', origin }] })
+    const human = await ranni(fakeHost(), [], jsonl({ origin, ['\u001b[2J']: 1 }))
+    expect(human.out).not.toMatch(/[\u001b\u009b\u202e]/)
+  })
+
+  test('--kind is gone', async () => {
+    const host = fakeHost()
+    const r = await ranni(host, ['--kind', 'work'], jsonl({ origin: url(1) }))
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('Unknown option --kind')
+    expect(host.writes).toEqual([])
+  })
+
   test('refuses to run without piped input', async () => {
-    const o = { out: '', err: '' }
-    const code = await main(['import'], tmpdir(), {
-      out: s => void (o.out += s),
-      err: s => void (o.err += s),
-      input: async () => undefined,
-    })
-    expect(code).toBe(1)
-    expect(o.err).toContain('reads JSON Lines from standard input')
+    const r = await ranni(fakeHost(), [])
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('reads JSON Lines from standard input')
   })
 })

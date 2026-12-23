@@ -25,30 +25,5 @@ export function fakeRunner(replies: Record<string, Reply>): Runner & { calls: Ca
   return r
 }
 
-/** searchJson output with Relic 2.4.0's top-level projects list. */
-export function withProjects(json: string, projects: { address: string[]; root: string }[]): string {
-  return JSON.stringify({ ...JSON.parse(json), projects })
-}
-
 export const ok = (stdout: string): Partial<RunResult> => ({ stdout })
 export const fail = (stderr: string, code = 1): Partial<RunResult> => ({ code, stderr })
-
-export function searchJson(
-  items: { id: string; path: string; label?: string; links?: string[]; project?: string[]; metadata?: Record<string, unknown> }[],
-): string {
-  return JSON.stringify({
-    formatVersion: 1,
-    query: '',
-    results: items.map(i => ({
-      type: 'document',
-      path: i.path,
-      label: i.label ?? i.id,
-      id: i.id,
-      memberships: ['work'],
-      links: (i.links ?? []).map(t => ({ sourcePath: i.path, href: t, text: t, status: 'canonical', targetPath: t })),
-      backlinks: [],
-      ...(i.project ? { project: i.project } : {}),
-      metadata: i.metadata ?? { id: i.id },
-    })),
-  })
-}

@@ -35,17 +35,6 @@ export function newest(dates: (string | undefined)[]): string | undefined {
   return best
 }
 
-/**
- * Whether `text` mentions the identity, case-insensitively. The identity must not be
- * glued to more letters or digits, so WORK-04 is not found inside WORK-042.
- * Leftover of ticket files, for src/worktree.ts: Task 10 removes it.
- */
-export function mentions(text: string, id: string): boolean {
-  if (!text || !id) return false
-  const esc = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return new RegExp(`(?<![A-Za-z0-9])${esc}(?![A-Za-z0-9])`, 'i').test(text)
-}
-
 /** Failing check conclusions as hosts report them for check runs and status contexts. */
 const FAILING = new Set(['FAILURE', 'TIMED_OUT', 'STARTUP_FAILURE', 'ERROR'])
 
