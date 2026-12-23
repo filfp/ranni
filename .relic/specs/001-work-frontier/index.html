@@ -349,12 +349,12 @@
       </thead>
       <tbody>
         <tr><td><code>reopened</code></td><td>Reopened after the work landed, or at an unknown landing time</td></tr>
-        <tr><td><code>open-pr</code></td><td>A tied pull request is still open, in the root repository or a submodule</td></tr>
+        <tr><td><code>open-pr</code></td><td>Work landed, and a tied pull request is still open, in the root repository or a submodule</td></tr>
         <tr><td><code>partial</code></td><td>Some completing pull requests landed, others did not</td></tr>
         <tr><td><code>no-keyword</code></td><td>Tied pull requests landed, none says it completes the issue</td></tr>
         <tr><td><code>edited-after-merge</code></td><td>The completing pull request's body was edited after its merge</td></tr>
         <tr><td><code>doubt</code></td><td>The <a href="#landing">doubt</a> of landing rule 3</td></tr>
-        <tr><td><code>waiting</code></td><td>The issue still asks a question nobody answered</td></tr>
+        <tr><td><code>waiting</code></td><td>Work landed, and the issue still asks a question nobody answered</td></tr>
         <tr><td><code>closed-unmerged</code></td><td>Its only pull requests were closed without merging</td></tr>
         <tr><td><code>closed-with-open-pr</code></td><td>The issue is closed and an open pull request still says it completes it</td></tr>
       </tbody>
@@ -362,6 +362,7 @@
     <ul>
       <li>An open issue gets one warning, the first that applies in this order: <code>waiting</code>, <code>open-pr</code>, <code>closed-unmerged</code>, <code>no-keyword</code>, <code>edited-after-merge</code>, <code>doubt</code>, <code>partial</code>, <code>reopened</code>.</li>
       <li>An issue whose pull requests merged and have not landed yet gets neither a close nor a warning.</li>
+      <li><code>waiting</code> and <code>open-pr</code> always stop a close, but they are reported only when a completing pull request landed. Before that they are the normal state of work, and status shows them.</li>
       <li>Only <code>closed-unmerged</code> looks at pull requests closed without merging.</li>
       <li>Only pull requests of the root repository prove that work landed. An issue completed from a submodule is left to the host's own closing.</li>
       <li>From submodules it reads the open pull requests, only for the <code>open-pr</code> warning.</li>

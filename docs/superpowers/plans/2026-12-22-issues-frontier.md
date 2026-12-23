@@ -115,12 +115,12 @@ Still judgment, so still the agent's or the developer's: splitting work, writing
 | Code | Case |
 |---|---|
 | `reopened` | Reopened after the work landed, or at an unknown landing time |
-| `open-pr` | A tied PR is still open, in the root repository or a submodule |
+| `open-pr` | A completing PR landed, and a tied PR is still open, in the root repository or a submodule |
 | `partial` | Some completing PRs landed, others did not |
 | `no-keyword` | Tied PRs landed, none says it completes the issue |
 | `edited-after-merge` | The completing PR's body was edited after its merge |
 | `doubt` | Rule 3's doubt |
-| `waiting` | The issue still asks a question nobody answered |
+| `waiting` | A completing PR landed, and the issue still asks a question nobody answered |
 | `closed-unmerged` | Its only PRs were closed without merging |
 | `closed-with-open-pr` | The issue is closed and an open PR still says it completes it |
 
@@ -699,7 +699,7 @@ export async function runReconcile(deps: Deps, o: { dryRun: boolean }): Promise<
   - One failing close is in `failed`, the others still close, exit status 1. Warnings alone exit 0.
   - `listPullRequests` receives `limit: 2000` and `since` equal to the oldest open issue's `createdAt`; `truncated` adds a note. With no open issues it still checks `closed-with-open-pr`.
 - [ ] **Step 2:** Run them. Expected: FAIL.
-- [ ] **Step 3:** Implement. `judge` checks in this order: `waiting`, `open-pr`, `closed-unmerged`, `no-keyword`, then over completing PRs `edited-after-merge`, `doubt`, `partial`, `reopened`. Only `closed-unmerged` looks at PRs closed without merging; elsewhere they are ignored. Bodies come from Task 4's read, never from commit messages. Only root PRs prove a landing; a submodule PR completing an issue is left to the host's own closing. From submodules, read only the open PRs (`since` set to now) and use them only for `open-pr`; a submodule that cannot be read is a note, never a failure.
+- [ ] **Step 3:** Implement. `judge` checks in this order: `waiting`, `open-pr`, `closed-unmerged`, `no-keyword`, then over completing PRs `edited-after-merge`, `doubt`, `partial`, `reopened`. `waiting` and `open-pr` give `none` instead of a warning until a completing PR has landed; they stop the close either way. Only `closed-unmerged` looks at PRs closed without merging; elsewhere they are ignored. Bodies come from Task 4's read, never from commit messages. Only root PRs prove a landing; a submodule PR completing an issue is left to the host's own closing. From submodules, read only the open PRs (`since` set to now) and use them only for `open-pr`; a submodule that cannot be read is a note, never a failure.
 - [ ] **Step 4:** Run `bun test && bun run typecheck`. Expected: PASS.
 - [ ] **Step 5:** Commit: `feat: reconcile closes the issues whose work landed`.
 
