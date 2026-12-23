@@ -6,12 +6,13 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, re
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { NO_ISSUE_LABEL } from './check'
+import { RanniError } from './errors'
 import { repoToplevel } from './git'
 import { installHook } from './hook'
 import { providerFor } from './host/resolve'
 import type { HostProvider } from './host/types'
 import { WAITING_LABEL } from './item'
-import { readIssueRepository, type Deps } from './status'
+import { readIssueRepository, slug, type Deps } from './status'
 
 export interface SkillChange {
   dir: string
@@ -128,6 +129,31 @@ export function escapeReason(root: string, path: string): string | undefined {
   return undefined
 }
 
+/** The links under `dir`, or `dir` itself, that lead nowhere: reading the installed skill would fail on them. */
+function brokenLinksIn(dir: string, seen = new Set<string>()): string[] {
+  if (!isDirectory(dir) || seen.has(realpathSync(dir))) return []
+  seen.add(realpathSync(dir))
+  return readdirSync(dir).sort().flatMap(name => {
+    const path = join(dir, name)
+    return lstatSync(path).isSymbolicLink() && !existsSync(path) ? [path] : brokenLinksIn(path, seen)
+  })
+}
+
+/** Why what is at `path`, or on the way to it, is not of the kind `ranni init` needs there, or undefined. */
+function shapeReason(root: string, path: string, kind: 'folder' | 'file'): string | undefined {
+  const parts = relative(root, path).split(sep)
+  let at = root
+  for (const [i, part] of parts.entries()) {
+    at = join(at, part)
+    if (!existsSync(at)) return undefined
+    const wanted = i < parts.length - 1 ? 'folder' : kind
+    if (isDirectory(at) !== (wanted === 'folder')) {
+      return `${relative(root, at)} is ${wanted === 'folder' ? 'not a folder' : 'a folder'}`
+    }
+  }
+  return undefined
+}
+
 export interface Io {
   out: (s: string) => void
   err: (s: string) => void
@@ -149,40 +175,56 @@ export async function runInit(
   const host = await deps.connect(deps.cwd)
   const { defaultBranch } = await readIssueRepository(host)
   const provider = o.workflow ? providerFor(host.repo.host, providers) : undefined
+  // With no commits there is no branch to run on, and a workflow once written is kept.
+  if (provider?.workflow && !defaultBranch) {
+    throw new RanniError(`${slug(host.repo)} has no default branch yet. Push a first commit, or run \`ranni init --no-workflow\`.`)
+  }
   const workflow = provider?.workflow?.({ defaultBranch, version: ownVersion() })
 
   const engines = skillEngines(top)
-  const targets = [...engines.map(e => join(e, 'skills', 'ranni')), ...(workflow ? [join(top, workflow.path)] : [])]
-  const escapes = targets.map(t => escapeReason(top, t)).filter((r): r is string => r !== undefined)
-  if (escapes.length > 0) {
-    io.err(`ranni: refusing to write outside the repository; nothing was changed:\n${escapes.map(r => `  ${r}\n`).join('')}`)
-    return 1
+  const targets = [
+    ...engines.map(e => ({ path: join(e, 'skills', 'ranni'), kind: 'folder' as const })),
+    ...(workflow ? [{ path: join(top, workflow.path), kind: 'file' as const }] : []),
+  ]
+  const refusals = targets.flatMap(({ path, kind }) => {
+    const reason = escapeReason(top, path) ?? shapeReason(top, path, kind)
+    if (reason) return [reason]
+    return kind === 'folder' ? brokenLinksIn(path).map(link => `${relative(top, link)} is a broken symbolic link`) : []
+  })
+  if (refusals.length > 0) {
+    throw new RanniError(`refusing to write through these paths; nothing was changed:${refusals.map(r => `\n  ${r}`).join('')}`)
   }
 
   for (const label of [WAITING_LABEL, NO_ISSUE_LABEL]) await host.ensureLabel(label)
   const lines = [`labels: ${WAITING_LABEL.name} and ${NO_ISSUE_LABEL.name} are on the host`]
   let changed = false
 
-  for (const engine of engines) {
-    const ch = syncSkill(engine, template)
-    changed ||= ch.action !== 'unchanged'
-    lines.push(`${ch.dir}: ${ch.action}${ch.detail.length ? ` (${ch.detail.join(', ')})` : ''}`)
-  }
-
-  if (workflow) {
-    const file = join(top, workflow.path)
-    if (!existsSync(file)) {
-      mkdirSync(dirname(file), { recursive: true })
-      writeFileSync(file, workflow.text)
-      changed = true
-      lines.push(`${workflow.path}: created`)
-    } else if (readFileSync(file, 'utf8') === workflow.text) {
-      lines.push(`${workflow.path}: unchanged`)
-    } else {
-      lines.push(`${workflow.path}: kept, it differs from what this version writes. To replace it, delete it and run ranni init again.`)
+  try {
+    for (const engine of engines) {
+      const ch = syncSkill(engine, template)
+      changed ||= ch.action !== 'unchanged'
+      lines.push(`${ch.dir}: ${ch.action}${ch.detail.length ? ` (${ch.detail.join(', ')})` : ''}`)
     }
-  } else if (o.workflow) {
-    lines.push(`Ranni has no workflow for ${host.repo.host}; run \`ranni reconcile\` and \`ranni check\` from your own.`)
+
+    if (workflow) {
+      const file = join(top, workflow.path)
+      if (!existsSync(file)) {
+        mkdirSync(dirname(file), { recursive: true })
+        writeFileSync(file, workflow.text)
+        changed = true
+        lines.push(`${workflow.path}: created`)
+      } else if (readFileSync(file, 'utf8') === workflow.text) {
+        lines.push(`${workflow.path}: unchanged`)
+      } else {
+        lines.push(`${workflow.path}: kept, it differs from what this version writes. To replace it, delete it and run ranni init again.`)
+      }
+    } else if (o.workflow) {
+      lines.push(`Ranni has no workflow for ${host.repo.host}; run \`ranni reconcile\` and \`ranni check\` from your own.`)
+    }
+  } catch (e) {
+    // Only what the file system refused, which carries a code.
+    if (!(e instanceof Error && 'code' in e)) throw e
+    throw new RanniError(`${e.message}\nAlready done: ${lines.join('; ')}. The rest was not.`)
   }
 
   const hook = await installHook(deps.run, top)

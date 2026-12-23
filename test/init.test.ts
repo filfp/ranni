@@ -1,9 +1,10 @@
 import { describe, expect, test } from 'bun:test'
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { NO_ISSUE_LABEL } from '../src/check'
 import { main } from '../src/cli'
 import { github } from '../src/host/github'
+import { RanniError } from '../src/errors'
 import { HostError, type HostProvider, type HostService } from '../src/host/types'
 import { runInit, templateDir } from '../src/init'
 import { WAITING_LABEL } from '../src/item'
@@ -23,13 +24,19 @@ async function setup(host: Fake = githubHost()) {
   const dir = await initRepo(run)
   const init = async (o: { workflow?: boolean; cwd?: string; providers?: HostProvider[]; connect?: () => Promise<HostService> } = {}) => {
     const out = { out: '', err: '' }
-    const code = await runInit(
-      { run, connect: o.connect ?? (async () => host), now: new Date(), cwd: o.cwd ?? dir },
-      { out: s => void (out.out += s), err: s => void (out.err += s) },
-      { workflow: o.workflow ?? true },
-      undefined,
-      o.providers,
-    )
+    let code = 1
+    try {
+      code = await runInit(
+        { run, connect: o.connect ?? (async () => host), now: new Date(), cwd: o.cwd ?? dir },
+        { out: s => void (out.out += s), err: s => void (out.err += s) },
+        { workflow: o.workflow ?? true },
+        undefined,
+        o.providers,
+      )
+    } catch (e) {
+      if (!(e instanceof RanniError)) throw e
+      out.err += `ranni: ${e.message}\n`
+    }
     return { code, ...out }
   }
   return { run, dir, host, init }
@@ -218,7 +225,7 @@ describe('runInit changes nothing when something is wrong', () => {
     const before = snapshot(dir)
     const r = await init()
     expect(r.code).toBe(1)
-    expect(r.err).toContain('refusing to write outside the repository; nothing was changed')
+    expect(r.err).toContain('refusing to write through these paths; nothing was changed')
     expect(r.err).toMatch(reason)
     expect(snapshot(dir)).toEqual(before)
     expect(snapshot(outside)).toEqual({ 'skills/ranni/keep.txt': 'not yours' })
@@ -246,6 +253,54 @@ describe('runInit changes nothing when something is wrong', () => {
 
   test('a folder on the way is a link to nowhere', () =>
     refused((dir, outside) => symlinkSync(join(outside, 'gone'), join(dir, '.claude')), /\.claude is a broken symbolic link/))
+
+  test('.github is a file', () => refused(dir => put(dir, '.github', 'x'), /\n  \.github is not a folder/))
+
+  test('the workflow path is a folder', () =>
+    refused(dir => put(dir, `${WORKFLOW}/keep`, 'x'), /\.github\/workflows\/ranni\.yml is a folder/))
+
+  test('.claude is a file', () => refused(dir => put(dir, '.claude', 'x'), /\n  \.claude is not a folder/))
+
+  test('a link to nowhere inside the installed skill', () =>
+    refused(dir => {
+      mkdirSync(join(dir, '.claude/skills/ranni/references'), { recursive: true })
+      symlinkSync('gone', join(dir, '.claude/skills/ranni/references/old.md'))
+    }, /\.claude\/skills\/ranni\/references\/old\.md is a broken symbolic link/))
+
+  test('a file error during the writes says what was already done', async () => {
+    const { dir, init } = await setup()
+    mkdirSync(join(dir, '.github/workflows'), { recursive: true })
+    chmodSync(join(dir, '.github/workflows'), 0o555)
+    const r = await init()
+    chmodSync(join(dir, '.github/workflows'), 0o755)
+    expect(r.code).toBe(1)
+    expect(r.err).toContain('ranni.yml')
+    expect(r.err).toContain('Already done: labels: waiting and no-issue are on the host; .claude/skills/ranni: installed')
+    expect(existsSync(join(dir, '.git/hooks/commit-msg'))).toBe(false)
+  })
+})
+
+describe('a repository with no commits', () => {
+  const empty = () => setup(githubHost({ defaultBranch: '' }))
+
+  test('gets no workflow that could never run: init refuses before any write', async () => {
+    const { dir, host, init } = await empty()
+    const before = snapshot(dir)
+    const r = await init()
+    expect(r.code).toBe(1)
+    expect(r.err).toBe('ranni: o/r has no default branch yet. Push a first commit, or run `ranni init --no-workflow`.\n')
+    expect(snapshot(dir)).toEqual(before)
+    expect(host.writes).toEqual([])
+  })
+
+  test('is set up with --no-workflow', async () => {
+    const { dir, host, init } = await empty()
+    const r = await init({ workflow: false })
+    expect(r).toMatchObject({ code: 0, err: '' })
+    expect(host.writes).toHaveLength(2)
+    expect(existsSync(join(dir, '.claude/skills/ranni/SKILL.md'))).toBe(true)
+    expect(existsSync(join(dir, '.github'))).toBe(false)
+  })
 })
 
 describe('the GitHub workflow', () => {

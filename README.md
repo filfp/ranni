@@ -97,7 +97,12 @@ decide.
 ## Questions and answers
 
 `ranni wait` posts the question and adds the label `waiting`. `start` and `submit` refuse the
-issue until it is gone.
+issue until it is gone. The question is the argument. Its context is required, on standard input:
+
+```bash
+echo "A retry can send the same notification twice. We saw it in a test run." \
+  | ranni wait 123 "Is it right that a person gets the same notification twice?"
+```
 
 An answer is a comment from someone on the repository's team, written after the question. Ranni's
 own comments start with a hidden marker, so they never count as answers. A note you write by hand
