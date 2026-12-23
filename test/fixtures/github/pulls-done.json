@@ -1,0 +1,12 @@
+{ "data": { "repository": { "pullRequests": {
+  "pageInfo": { "hasNextPage": true, "endCursor": "d1" },
+  "nodes": [
+    { "number": 9, "title": "Squashed", "body": "Closes #1", "url": "https://github.com/o/r/pull/9", "state": "MERGED",
+      "headRefName": "issue/1-first", "baseRefName": "main", "isCrossRepository": false,
+      "author": null, "updatedAt": "2026-02-09T00:00:00Z", "lastEditedAt": null,
+      "mergedAt": "2026-02-09T00:00:00Z", "mergeCommit": { "oid": "aaa", "parents": { "totalCount": 1 } } },
+    { "number": 8, "title": "Merged", "body": "", "url": "https://github.com/o/r/pull/8", "state": "MERGED",
+      "headRefName": "issue/2-other", "baseRefName": "development", "isCrossRepository": false,
+      "author": { "__typename": "User", "login": "member-one" }, "updatedAt": "2026-02-08T00:00:00Z", "lastEditedAt": null,
+      "mergedAt": "2026-02-08T00:00:00Z", "mergeCommit": { "oid": "bbb", "parents": { "totalCount": 2 } } }
+  ] } } } }

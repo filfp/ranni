@@ -1,16 +1,17 @@
 # Security Policy
 
-Ranni reads a Relic corpus through `relic search`, reads Git and the Git host through `git`
-and `gh`, and writes only during `ranni init`: the work kind in `relic.yaml`, the work root
-directory, the shared `ranni.md` that names the kind, and the Ranni skill next to each installed Relic skill. `ranni status` writes
-nothing. Treat work items, branch names, commit messages and pull request text as untrusted
+Ranni reads Git through `git`, and reads and writes issues, comments, labels and pull requests
+through the Git host's API with your token. `ranni init` writes the Ranni skill, the host's
+workflow and a `commit-msg` hook; `ranni start` installs the hook too. `ranni status` writes
+nothing. Treat issues, comments, branch names, commit messages and pull request text as untrusted
 input.
 
 Security issues include:
 
 - a subprocess argument or GraphQL query built from untrusted text that changes what runs;
-- `ranni init` writing, replacing or deleting files outside the project root, including
-  through symbolic links;
+- `ranni init` writing, replacing or deleting files of the working tree outside the repository,
+  including through symbolic links;
+- the token being stored, logged, printed or sent to another host;
 - the installed skill differing from the published template;
 - a compromised distribution artifact or dependency.
 
@@ -33,7 +34,7 @@ Report privately via GitHub's built-in mechanism:
 
 Include:
 
-- the affected Ranni version, and the Relic, Git and `gh` versions;
+- the affected Ranni version, and the Git and `gh` versions;
 - a description of the vulnerability and its potential impact;
 - minimal steps or a repository fixture that reproduces it;
 - any suggested fix or containment if you have one.

@@ -1,0 +1,3 @@
+{ "errors": [
+  { "path": ["query", "repository", "pullRequests", "nodes", "stack"], "extensions": { "code": "undefinedField" }, "message": "Field 'stack' doesn't exist on type 'PullRequest'" },
+  { "path": ["query", "repository", "pullRequests", "nodes", "stackEntry"], "extensions": { "code": "undefinedField" }, "message": "Field 'stackEntry' doesn't exist on type 'PullRequest'" } ] }

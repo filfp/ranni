@@ -1,4 +1,4 @@
-import { isMergedPr } from './derive'
+import type { Item } from './item'
 import type { ItemStatus, StatusModel, UntrackedPullRequest } from './status'
 import { LABEL_ORDER, LABEL_TEXT } from './types'
 
@@ -17,43 +17,64 @@ export function formatAge(seconds: number): string {
   return `${Math.floor(d / 365)}y`
 }
 
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
+const plural = (n: number, w: string, many = `${w}s`) => `${n} ${n === 1 ? w : many}`
 
-function prLine(p: ItemStatus['pullRequests'][number], defaultBranch?: string, number = true): string {
+/** Control characters past C0, the invisible space, and the characters that reorder text. */
+const UNSAFE = '\\x7f-\\x9f\\u061c\\u200b\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069'
+const DROPPED = new RegExp(`[\\x00-\\x1f${UNSAFE}]`, 'g')
+const ESCAPED = new RegExp(`[${UNSAFE}]`, 'g')
+
+/**
+ * The model as JSON. `JSON.stringify` escapes C0 only; the rest is escaped here, which leaves the parsed data
+ * as it was.
+ */
+export function renderJson(model: object): string {
+  const text = JSON.stringify(model, null, 2).replace(ESCAPED, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+  return `${text}\n`
+}
+
+/**
+ * Titles, names and questions are written by others and reach the terminal. Line breaks and tabs become a
+ * space; other control characters, the invisible space, and the characters that reorder text are dropped.
+ */
+export const printable = (line: string) => line.replace(/[\t\r\n]+/g, ' ').replace(DROPPED, '')
+const printed = (lines: string[]) => lines.map(printable).join('\n') + '\n'
+
+const prName = (p: ItemStatus['pullRequests'][number]) => `PR ${p.repo ?? ''}#${p.number}`
+
+/** Stack, review decision, threads and checks of an open pull request. */
+function reviewState(p: UntrackedPullRequest | ItemStatus['pullRequests'][number], rootDefault: string): string {
   const bits: string[] = []
   if (p.stack) {
-    const onto = p.stack.base && p.stack.base !== defaultBranch ? ` onto ${p.stack.base}` : ''
+    const onto = p.stack.base && p.stack.base !== (p.defaultBranch ?? rootDefault) ? ` onto ${p.stack.base}` : ''
     bits.push(`stack #${p.stack.number} ${p.stack.position} of ${p.stack.size}${onto}`)
   }
   if (p.reviewDecision === 'CHANGES_REQUESTED') bits.push('changes requested')
   else if (p.reviewDecision === 'APPROVED') bits.push('approved')
   if (p.unresolvedThreads) bits.push(plural(p.unresolvedThreads, 'unresolved thread'))
   if (p.failingChecks) bits.push(plural(p.failingChecks, 'failing check'))
-  const draft = p.isDraft ? ' (draft)' : ''
-  const head = number ? `PR #${p.number}${draft}` : draft.trim()
-  return [head, bits.join(' · ')].filter(Boolean).join(' ')
+  return bits.join(' · ')
 }
 
 /** Evidence lines shown under an item, depending on its label. Pure. */
-export function detailLines(it: ItemStatus, defaultBranch?: string): string[] {
+function detailLines(it: ItemStatus, defaultBranch: string): string[] {
   const lines: string[] = []
   if (it.label === 'waiting') lines.push(`? ${it.waiting || '(no question written)'}`)
-  const merged = it.pullRequests.filter(p => isMergedPr(p, defaultBranch))
-  const open = it.pullRequests.filter(p => p.state === 'OPEN')
-  if (it.label === 'ready-to-close') {
-    for (const p of merged) lines.push(`PR #${p.number} merged`)
-    const mb = it.branches.filter(b => b.merged)
-    if (merged.length === 0 && mb.length) lines.push(`branch ${mb[0].name} merged into ${defaultBranch ?? 'the default branch'}`)
-    else if (merged.length === 0 && it.mergedTrailerCommits) {
-      lines.push(`${plural(it.mergedTrailerCommits, 'trailer commit')} on ${defaultBranch ?? 'the default branch'}`)
+  if (it.label === 'in-review' || it.label === 'waiting') {
+    for (const p of it.pullRequests.filter(p => p.state === 'OPEN')) {
+      lines.push([prName(p), p.isDraft ? '(draft)' : '', reviewState(p, defaultBranch)].filter(Boolean).join(' '))
     }
   }
-  if (it.label === 'in-review' || it.label === 'waiting') {
-    for (const p of open) lines.push(prLine(p, defaultBranch))
+  for (const p of it.pullRequests) {
+    if (p.landing === 'doubt') lines.push(`${prName(p)} via ${p.baseRef} · check by hand`)
+    else if (it.label === 'landing' && p.landing === 'merged') lines.push(`${prName(p)} via ${p.baseRef}`)
+    else if (it.label === 'ready-to-close' && p.landing === 'landed') {
+      lines.push(`${prName(p)} merged${p.closes ? '' : ', does not say it completes this'}`)
+    }
   }
   if (it.label === 'in-flight') {
     const parts: string[] = []
-    if (it.branches.length) parts.push(plural(it.branches.length, 'branch'))
+    if (it.branches.length) parts.push(plural(it.branches.length, 'branch', 'branches'))
     if (it.trailerCommits) parts.push(plural(it.trailerCommits, 'trailer commit'))
     lines.push(parts.join(' · '))
   }
@@ -61,46 +82,53 @@ export function detailLines(it: ItemStatus, defaultBranch?: string): string[] {
   return lines
 }
 
-/** Open pull requests no work item claims, shown after the board. Pure. */
-export function untrackedLines(prs: UntrackedPullRequest[], kind: string, defaultBranch?: string): string[] {
+/** Open pull requests tied to no issue, shown after the board. Pure. */
+function untrackedLines(prs: UntrackedPullRequest[], defaultBranch: string): string[] {
   if (prs.length === 0) return []
-  const out = ['', `Pull requests with no ${kind} (${prs.length})`]
+  const out = ['', `Pull requests with no issue (${prs.length})`]
   const numW = Math.max(...prs.map(p => String(p.number).length)) + 1
   for (const p of prs) {
-    const age = p.ageSeconds !== undefined ? formatAge(p.ageSeconds) : '-'
     const who = p.author ? `  ·  @${p.author}` : ''
     const where = p.repo ? `  ·  ${p.repo}` : ''
-    out.push(`  ${`#${p.number}`.padEnd(numW)}  ${p.title}${who}  ·  ${age}${where}`)
-    const detail = [p.head, prLine(p, defaultBranch, false)].filter(Boolean).join('  ·  ')
+    out.push(`  ${`#${p.number}`.padEnd(numW)}  ${p.title}${who}  ·  ${formatAge(p.ageSeconds)}${where}`)
+    const state = [p.isDraft ? '(draft)' : '', reviewState(p, defaultBranch)].filter(Boolean).join(' ')
+    const detail = [p.head, state].filter(Boolean).join('  ·  ')
     if (detail) out.push(`  ${' '.repeat(numW)}  ${detail}`)
   }
   return out
 }
 
 export function renderHuman(m: StatusModel): string {
-  const out: string[] = []
-  const n = m.items.length
-  out.push(`${m.kind} · ${plural(n, 'item')}${m.defaultBranch ? ` · default branch ${m.defaultBranch}` : ''}`)
+  const out = [`${m.repo.owner}/${m.repo.name} · ${plural(m.items.length, 'item')} · default branch ${m.defaultBranch}`]
   for (const note of m.notes) out.push(`! ${note}`)
-  if (n === 0) {
-    out.push('', `No work items of kind "${m.kind}".`)
-    out.push(...untrackedLines(m.untracked ?? [], m.kind, m.defaultBranch))
-    return out.join('\n') + '\n'
-  }
-  const idW = Math.max(...m.items.map(i => i.id.length))
+  if (m.items.length === 0) out.push('', 'No open issues.')
+  const idW = Math.max(0, ...m.items.map(i => i.id.length))
   for (const label of LABEL_ORDER) {
     const group = m.items.filter(i => i.label === label)
     if (group.length === 0) continue
     out.push('', `${LABEL_TEXT[label]} (${group.length})`)
     for (const it of group) {
-      const age = it.ageSeconds !== undefined ? formatAge(it.ageSeconds) : '-'
-      const where = it.project && it.project.length > 1 ? `[${it.project.slice(1).join('/')}] ` : ''
-      const wt = it.source ? `  ·  worktree ${it.source.branch}` : ''
-      const created = it.createdAgeSeconds !== undefined ? `  ·  created ${formatAge(it.createdAgeSeconds)}` : ''
-      out.push(`  ${it.id.padEnd(idW)}  ${where}${it.title}  ·  ${age}${created}${wt}`)
+      const outside = it.trusted ? '' : '  ·  from outside'
+      out.push(`  ${it.id.padEnd(idW)}  ${it.title}  ·  ${formatAge(it.ageSeconds)}  ·  created ${formatAge(it.createdAgeSeconds)}${outside}`)
       for (const l of detailLines(it, m.defaultBranch)) out.push(`  ${' '.repeat(idW)}  ${l}`)
     }
   }
-  out.push(...untrackedLines(m.untracked ?? [], m.kind, m.defaultBranch))
-  return out.join('\n') + '\n'
+  out.push(...untrackedLines(m.untracked, m.defaultBranch))
+  return printed(out)
+}
+
+/**
+ * One issue with its comments. Their text is indented under the line naming its author, so it cannot pass
+ * for another author's.
+ */
+export function renderItem(item: Item): string {
+  const by = (x: { author: string; trusted: boolean }) => `@${x.author}${x.trusted ? '' : ' (from outside)'}`
+  const block = (text: string) => (text ? ['', ...text.split(/\r\n|\r|\n/).map(line => `    ${line}`)] : [])
+  const labels = item.labels.length ? ` · labels: ${item.labels.join(', ')}` : ''
+  return printed([
+    `#${item.number}  ${item.title}`,
+    `${item.state} · ${by(item)} · ${item.url}${labels}`,
+    ...block(item.body),
+    ...item.comments.flatMap(c => ['', `${by(c)} · ${c.createdAt}`, ...block(c.body)]),
+  ])
 }

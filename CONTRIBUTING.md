@@ -4,8 +4,8 @@ Ranni's contract is the work frontier spec,
 [`.relic/specs/001-work-frontier/index.html`](.relic/specs/001-work-frontier/index.html).
 Read it before changing behavior, especially "State is derived, never stored" and
 "Regression alarms". [CLAUDE.md](CLAUDE.md) lists the layout and the rules that keep
-Ranni small: no stored status, no orchestration, Relic consumed only through
-`relic search`.
+Ranni small: no stored status, no orchestration, and the Git host reached only through its
+interface.
 
 `templates/ranni/` is the skill `ranni init` installs. It is product text; change it
 deliberately and keep it short.

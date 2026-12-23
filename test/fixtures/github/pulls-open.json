@@ -1,0 +1,16 @@
+{ "data": { "repository": { "pullRequests": {
+  "pageInfo": { "hasNextPage": false, "endCursor": "o1" },
+  "nodes": [
+    { "number": 10, "title": "Open work", "body": "Refs #1", "url": "https://github.com/o/r/pull/10", "state": "OPEN",
+      "headRefName": "issue/1-work", "baseRefName": "main", "isCrossRepository": true,
+      "author": { "__typename": "Bot", "login": "robot-one" }, "updatedAt": "2026-03-01T00:00:00Z",
+      "lastEditedAt": "2026-02-01T00:00:00Z", "mergedAt": null, "mergeCommit": null,
+      "isDraft": true, "reviewDecision": "CHANGES_REQUESTED",
+      "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "FAILURE", "contexts": { "totalCount": 3, "nodes": [
+        { "__typename": "CheckRun", "conclusion": "FAILURE" },
+        { "__typename": "CheckRun", "conclusion": "SUCCESS" },
+        { "__typename": "StatusContext", "state": "ERROR" }
+      ] } } } }] },
+      "reviewThreads": { "nodes": [{ "isResolved": false }, { "isResolved": true }] },
+      "stack": { "number": 24, "size": 6, "baseRefName": "main" }, "stackEntry": { "position": 3 } }
+  ] } } } }

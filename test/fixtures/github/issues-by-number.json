@@ -1,0 +1,7 @@
+{ "data": { "repository": {
+  "i0": { "number": 2, "title": "By a member", "body": "", "url": "https://github.com/o/r/issues/2", "state": "CLOSED",
+    "createdAt": "2026-01-02T00:00:00Z", "updatedAt": "2026-01-02T00:00:00Z",
+    "author": { "__typename": "User", "login": "member-one" }, "authorAssociation": "MEMBER", "viewerDidAuthor": false,
+    "labels": { "nodes": [] }, "timelineItems": { "nodes": [] } },
+  "i1": null } },
+  "errors": [{ "type": "NOT_FOUND", "path": ["repository", "i1"], "message": "Could not resolve to an Issue with the number of 99." }] }
