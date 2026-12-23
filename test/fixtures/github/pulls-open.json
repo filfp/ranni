@@ -6,7 +6,7 @@
       "author": { "__typename": "Bot", "login": "robot-one" }, "updatedAt": "2026-03-01T00:00:00Z",
       "lastEditedAt": "2026-02-01T00:00:00Z", "mergedAt": null, "mergeCommit": null,
       "isDraft": true, "reviewDecision": "CHANGES_REQUESTED",
-      "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": { "nodes": [
+      "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "FAILURE", "contexts": { "totalCount": 3, "nodes": [
         { "__typename": "CheckRun", "conclusion": "FAILURE" },
         { "__typename": "CheckRun", "conclusion": "SUCCESS" },
         { "__typename": "StatusContext", "state": "ERROR" }

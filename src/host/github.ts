@@ -46,6 +46,9 @@ const graphqlErrors = (e: unknown): GraphqlError[] => {
   return failure?.name === 'GraphqlResponseError' ? (failure.errors ?? []) : []
 }
 
+/** Of several errors in one answer, the kind that says most about what to do. */
+const PRECEDENCE: HostError['kind'][] = ['rate-limit', 'auth', 'forbidden', 'not-found']
+
 const GRAPHQL_KINDS: Record<string, HostError['kind']> = {
   NOT_FOUND: 'not-found', FORBIDDEN: 'forbidden', INSUFFICIENT_SCOPES: 'forbidden', RATE_LIMITED: 'rate-limit', RATE_LIMIT: 'rate-limit',
 }
@@ -75,8 +78,11 @@ export function toHostError(e: unknown): HostError {
   const limited = String(headers['x-ratelimit-remaining']) === '0' || headers['retry-after'] !== undefined
   const errors = graphqlErrors(e)
   if (errors.length) {
-    const known = errors.find(x => GRAPHQL_KINDS[x.type ?? ''])
-    return hostError(known ? GRAPHQL_KINDS[known.type!]! : limited ? 'rate-limit' : 'other', errors[0]!.message)
+    for (const kind of PRECEDENCE) {
+      const found = errors.find(x => GRAPHQL_KINDS[x.type ?? ''] === kind)
+      if (found) return hostError(kind, found.message)
+    }
+    return hostError(limited ? 'rate-limit' : 'other', errors[0]!.message)
   }
   if (failure.name === 'AbortError') return hostError('network')
   // Anything else comes from reading an answer that did not have the shape asked for.

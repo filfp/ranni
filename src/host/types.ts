@@ -50,6 +50,7 @@ export interface HostService {
   addLabel(issue: number, name: string): Promise<void>
   removeLabel(issue: number, name: string): Promise<void>
   closeIssue(issue: number, reason: 'completed' | 'not-planned'): Promise<void>
+  /** One pull request, without checks, threads or stack: `failingChecks` is 0, `unresolvedThreads` and `stack` are unset. */
   getPullRequest(n: number): Promise<(HostPullRequest & { labels: string[] }) | undefined>
   createPullRequest(p: { title: string; body: string; head: string; base: string; draft: boolean }): Promise<HostPullRequest>
   updatePullRequestBody(n: number, body: string): Promise<void>

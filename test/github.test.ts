@@ -265,18 +265,20 @@ describe('pull requests', () => {
     expect((await host.listPullRequests({ limit: 10 })).pullRequests.map(p => p.number)).toEqual([11, 12])
   })
 
-  // 5
-  test.each([
-    ['FAILURE', 'SUCCESS', 1],
-    ['ERROR', 'SUCCESS', 1],
-    ['FAILURE', 'FAILURE', 1],
-    ['PENDING', 'SUCCESS', 0],
-  ])('a rollup of %s over a %s context counts %i', async (state, conclusion, failing) => {
-    const rollup = { state, contexts: { nodes: [{ __typename: 'CheckRun', conclusion }] } }
+  test.each<{ state: string; read: string[]; total: number; failing: number }>([
+    { state: 'FAILURE', read: ['SUCCESS'], total: 101, failing: 1 },
+    { state: 'ERROR', read: ['SUCCESS'], total: 101, failing: 1 },
+    { state: 'FAILURE', read: ['FAILURE'], total: 101, failing: 1 },
+    { state: 'PENDING', read: ['SUCCESS'], total: 101, failing: 0 },
+    { state: 'FAILURE', read: ['CANCELLED', 'SKIPPED', 'SUCCESS'], total: 3, failing: 0 },
+  ])('a $state rollup over $read of $total contexts counts $failing', async ({ state, read, total, failing }) => {
+    const nodes = read.map(conclusion => ({ __typename: 'CheckRun', conclusion }))
+    const rollup = { state, contexts: { totalCount: total, nodes } }
     const node = { ...pullsOpen.data.repository.pullRequests.nodes[0]!, commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] } }
     const { host, sent } = hostWith({ OpenPullRequests: page('pullRequests', [node]), DonePullRequests: noOpen })
     expect((await host.listPullRequests({ limit: 10 })).pullRequests[0]!.failingChecks).toBe(failing)
-    expect(sent.find(s => s.operation === 'OpenPullRequests')!.query).toContain('statusCheckRollup { state')
+    const { query } = sent.find(s => s.operation === 'OpenPullRequests')!
+    expect(query).toContain('statusCheckRollup { state contexts(first: 100) { totalCount')
   })
 
   test('a host without stacks repeats the open listing without them', async () => {
@@ -297,13 +299,14 @@ describe('pull requests', () => {
   const missing = (...path: string[]) => ({ type: 'NOT_FOUND', path, message: 'Could not resolve to a PullRequest.' })
 
   test('getPullRequest reads the light fields and the labels', async () => {
-    const node = { ...light, number: 10, state: 'OPEN', mergedAt: null, mergeCommit: null }
+    const node = { ...light, number: 10, state: 'OPEN', mergedAt: null, mergeCommit: null, isDraft: true, reviewDecision: 'APPROVED' }
     const { host, sent } = hostWith({ PullRequest: { data: { repository: { pullRequest: node } } } })
     const pr = (await host.getPullRequest(10))!
-    expect(pr).toMatchObject({ number: 10, state: 'OPEN', labels: ['no-issue'], failingChecks: 0 })
+    expect(pr).toMatchObject({ number: 10, state: 'OPEN', labels: ['no-issue'], failingChecks: 0, isDraft: true, reviewDecision: 'APPROVED' })
     expect(pr.unresolvedThreads).toBeUndefined()
     expect(sent).toHaveLength(1)
     expect(sent[0]!.variables).toEqual({ owner: 'o', name: 'r', number: 10 })
+    for (const field of ['isDraft', 'reviewDecision']) expect(sent[0]!.query).toContain(field)
     for (const field of ['statusCheckRollup', 'reviewThreads', 'stack']) expect(sent[0]!.query).not.toContain(field)
   })
 
@@ -315,7 +318,7 @@ describe('pull requests', () => {
   })
 
   test.each([
-    ['another failure beside it', [missing('repository', 'pullRequest'), { type: 'FORBIDDEN', path: ['repository', 'pullRequest', 'commits'], message: 'No.' }], 'not-found'],
+    ['another failure beside it', [missing('repository', 'pullRequest'), { type: 'FORBIDDEN', path: ['repository', 'pullRequest', 'commits'], message: 'No.' }], 'forbidden'],
     ['a deeper path', [missing('repository', 'pullRequest', 'commits')], 'not-found'],
     ['a missing repository', [missing('repository')], 'not-found'],
     ['a refusal alone', [{ type: 'FORBIDDEN', path: ['repository', 'pullRequest'], message: 'No.' }], 'forbidden'],
@@ -454,6 +457,21 @@ describe('errors', () => {
       expect(error).toBeInstanceOf(HostError)
       expect(error).toMatchObject({ kind: 'other', message: 'GitHub answered something unexpected.' })
     }
+  })
+
+  test.each<[string[], HostError['kind']]>([
+    [['NOT_FOUND', 'FORBIDDEN'], 'forbidden'],
+    [['FORBIDDEN', 'NOT_FOUND'], 'forbidden'],
+    [['NOT_FOUND', 'FORBIDDEN', 'RATE_LIMITED'], 'rate-limit'],
+    [['OTHER', 'NOT_FOUND'], 'not-found'],
+  ])('of the GraphQL errors %p the kind is %s', async (types, kind) => {
+    const { host } = hostWith({ Repository: { errors: types.map(type => ({ type, message: type })) } })
+    expect((await caught(host.readRepository())).kind).toBe(kind)
+  })
+
+  test('the message is that of the error the kind came from', async () => {
+    const { host } = hostWith({ Repository: { errors: [{ type: 'OTHER', message: 'First.' }, { type: 'NOT_FOUND', message: 'No such thing.' }] } })
+    expect((await caught(host.readRepository())).message).toContain('No such thing.')
   })
 
   test('a failed fetch is a network error', async () => {

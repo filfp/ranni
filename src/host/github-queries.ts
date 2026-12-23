@@ -37,9 +37,11 @@ export const COMMENTS_QUERY = `query Comments($owner: String!, $name: String!, $
 const PULL_FIELDS = `number title body url state headRefName baseRefName isCrossRepository ${AUTHOR}
   updatedAt lastEditedAt mergedAt mergeCommit { oid parents { totalCount } }`
 
+const REVIEW_FIELDS = 'isDraft reviewDecision'
+
 /** What only an open pull request needs, and is expensive for the host to compute. */
-const openFields = (stacks: boolean) => `isDraft reviewDecision
-  commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes {
+const openFields = (stacks: boolean) => `${REVIEW_FIELDS}
+  commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { totalCount nodes {
     __typename ... on CheckRun { conclusion } ... on StatusContext { state }
   } } } } } }
   reviewThreads(first: 100) { nodes { isResolved } }
@@ -60,7 +62,7 @@ export const DONE_PULL_REQUESTS_QUERY = pullsQuery('DonePullRequests', 'states: 
 
 /** Without checks or review threads, which no reader of a single pull request needs. */
 export const PULL_REQUEST_QUERY = `query PullRequest($owner: String!, $name: String!, $number: Int!) {
-  ${REPOSITORY} { pullRequest(number: $number) { ${PULL_FIELDS} labels(first: 100) { nodes { name } } } }
+  ${REPOSITORY} { pullRequest(number: $number) { ${PULL_FIELDS} ${REVIEW_FIELDS} labels(first: 100) { nodes { name } } } }
 }`
 
 /** What `$s0` to `$s<count - 1>` name, under the aliases `o0` and so on; null for one the host does not have. */
@@ -101,7 +103,7 @@ export interface PullRequestNode {
   // Read for open pull requests only:
   isDraft?: boolean
   reviewDecision?: ReviewDecision | null
-  commits?: { nodes: { commit: { statusCheckRollup: { state: string; contexts: { nodes: unknown[] } } | null } }[] }
+  commits?: { nodes: { commit: { statusCheckRollup: { state: string; contexts: { totalCount: number; nodes: unknown[] } } | null } }[] }
   reviewThreads?: { nodes: { isResolved: boolean }[] }
   stack?: { number: number; size: number; baseRefName: string } | null
   stackEntry?: { position: number } | null
@@ -136,8 +138,12 @@ export function toComment(node: CommentNode): HostComment {
 
 function failingChecks(node: PullRequestNode): number {
   const rollup = node.commits?.nodes[0]?.commit.statusCheckRollup
-  // The failing one may be past the contexts that were read; the rollup's state still says so.
-  return countFailingChecks(rollup?.contexts.nodes) || (rollup?.state === 'FAILURE' || rollup?.state === 'ERROR' ? 1 : 0)
+  if (!rollup) return 0
+  const { totalCount, nodes } = rollup.contexts
+  // A failing one may be past the contexts that were read. With all of them read, the state says nothing
+  // more: it is also FAILURE for checks that do not count here, such as cancelled ones.
+  const unread = totalCount > nodes.length && (rollup.state === 'FAILURE' || rollup.state === 'ERROR')
+  return countFailingChecks(nodes) || (unread ? 1 : 0)
 }
 
 export function toPullRequest(node: PullRequestNode): HostPullRequest {
