@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { RanniError } from '../src/errors'
-import { parseSearch, searchWork } from '../src/relic'
+import { parseRanniKind, parseSearch, searchWork } from '../src/relic'
 import { fail, fakeRunner, ok, searchJson, withProjects } from './fakes'
 
 describe('parseSearch', () => {
@@ -81,5 +81,21 @@ describe('waiting from search metadata', () => {
   test('results without metadata need a newer relic', () => {
     const json = JSON.stringify({ formatVersion: 1, results: [{ type: 'document', id: 'W-1', path: 'a.md' }] })
     expect(() => parseSearch(json)).toThrow(/no metadata/)
+  })
+})
+
+// Moved from the status tests: import and init still read the kind ranni.md names.
+describe('parseRanniKind', () => {
+  const shared = (docs: { path: string; kind?: string; project?: string[] }[]) =>
+    JSON.stringify({
+      formatVersion: 1,
+      results: docs.map(d => ({ type: 'document', path: d.path, id: 'SHARED-ranni', memberships: ['shared'], ...(d.project ? { project: d.project } : {}), metadata: d.kind ? { 'ranni-kind': d.kind } : {} })),
+    })
+
+  test('parses it, ignores federation members, and refuses two different kinds', () => {
+    expect(parseRanniKind(shared([]))).toBeUndefined()
+    expect(parseRanniKind(shared([{ path: '.relic/shared/ranni.md', kind: 'ticket' }]))).toBe('ticket')
+    expect(parseRanniKind(shared([{ path: 'a', kind: 'ticket' }, { path: 'b', kind: 'task', project: ['root', 'api'] }]))).toBe('ticket')
+    expect(() => parseRanniKind(shared([{ path: 'a', kind: 'ticket' }, { path: 'b', kind: 'task' }]))).toThrow(/different work kinds/)
   })
 })

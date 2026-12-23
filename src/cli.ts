@@ -1,28 +1,33 @@
 import { readFileSync } from 'node:fs'
 import { RanniError } from './errors'
+import { connector, type Connect } from './host/resolve'
 import { runInit } from './init'
 import type { Io } from './init'
 import { renderImport, runImport } from './import'
 import { renderHuman } from './render'
-import { run } from './runner'
-import { buildStatus } from './status'
+import { run, type Runner } from './runner'
+import { buildStatus, parseId } from './status'
 
 const HELP = `ranni: the work frontier agents leave behind
 
 Usage:
   ranni init [--kind <kind>]              Declare the work kind in relic.yaml, name it in the shared
                                           ranni.md, and install the Ranni skill (default kind: ticket)
-  ranni status [id...] [--json] [--kind <kind>]
-                                          Board derived from Relic, Git and the Git host
-                                          (default kind: the one ranni.md names, else work)
+  ranni status [id...] [--json]           Board derived from the Git host's issues, Git and pull
+                                          requests (an id is 123 or '#123')
   adapter | ranni import [--dry-run] [--json] [--kind <kind>]
                                           Create work items from JSON Lines on standard input
                                           (origin, title, body, waiting); skip origins already present
   ranni --help | --version
 `
 
-
-export async function main(argv: string[], cwd: string, io: Io): Promise<number> {
+export async function main(
+  argv: string[],
+  cwd: string,
+  io: Io,
+  // Tests pass their own.
+  deps: { run: Runner; connect: Connect } = { run, connect: connector(run, process.env) },
+): Promise<number> {
   const [cmd, ...rest] = argv
   try {
     switch (cmd) {
@@ -53,23 +58,13 @@ export async function main(argv: string[], cwd: string, io: Io): Promise<number>
       }
       case 'status': {
         let json = false
-        let kind: string | undefined
-        const ids: string[] = []
-        for (let i = 0; i < rest.length; i++) {
-          const a = rest[i]
+        const ids: number[] = []
+        for (const a of rest) {
           if (a === '--json') json = true
-          else if (a === '--kind') {
-            const v = rest[++i]
-            if (!v || v.startsWith('-')) throw new RanniError('--kind needs a value.')
-            kind = v
-          } else if (a.startsWith('--kind=')) kind = a.slice('--kind='.length)
           else if (a.startsWith('-')) throw new RanniError(`Unknown option ${a}.`)
-          else ids.push(a)
+          else ids.push(parseId(a))
         }
-        const model = await buildStatus(
-          { run, now: new Date(), cwd },
-          { kind, ids },
-        )
+        const model = await buildStatus({ ...deps, now: new Date(), cwd }, ids)
         io.out(json ? JSON.stringify(model, null, 2) + '\n' : renderHuman(model))
         return 0
       }

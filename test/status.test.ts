@@ -1,501 +1,362 @@
-import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { afterAll, describe, expect, test } from 'bun:test'
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { renderHuman, formatAge } from '../src/render'
-import { buildStatus } from '../src/status'
-import { classifyGhFailure, parsePr } from '../src/host'
-import { parseRanniKind } from '../src/relic'
-import { fail, fakeRunner, ok, searchJson, withProjects } from './fakes'
+import { main } from '../src/cli'
+import { HostError, type HostService } from '../src/host/types'
+import { WAITING_MARKER } from '../src/markers'
+import { formatAge, renderHuman } from '../src/render'
+import { buildStatus, parseId } from '../src/status'
+import { fakeHost } from './fake-host'
+import { fail, fakeRunner, ok } from './fakes'
 
 const NOW = new Date('2026-06-10T12:00:00Z')
-const item = (n: number, extra: object = {}) => ({ id: `WORK-0${n}`, path: `w/WORK-0${n}.md`, label: `Item ${n}`, ...extra })
+const DATE = '2026-06-01T12:00:00Z'
+const repo = { host: 'example.test', owner: 'o', name: 'r' }
 
-const refsOut = [
-  'refs/heads/main\tm1\t2026-06-01T00:00:00+00:00\t',
-  'refs/heads/work/WORK-02-x\tb2\t2026-06-08T12:00:00+00:00\t',
-  'refs/remotes/origin/main\tm1\t2026-06-01T00:00:00+00:00\t',
-  'refs/remotes/origin/HEAD\tm1\t2026-06-01T00:00:00+00:00\trefs/remotes/origin/main',
-].join('\n')
-const logOut = ['c1\x1f2026-06-09T12:00:00+00:00\x1fWORK-03\x1e', 'c0\x1f2026-05-01T00:00:00+00:00\x1f\x1e'].join('\n')
+const issue = (number: number, extra: object = {}) => ({ number, createdAt: DATE, updatedAt: DATE, ...extra })
+const pr = (number: number, extra: object = {}) => ({ number, updatedAt: DATE, ...extra })
+const merged = { state: 'MERGED' as const, mergedAt: '2026-06-02T12:00:00Z' }
+const branchLine = (name: string, date = DATE) => `refs/heads/${name}\ttip\t${date}\t`
+const trailer = (sha: string, value: string, date = DATE) => `${sha}\x1f${date}\x1f${value}\x1e`
 
-const pr = (o: object) => ({
-  number: 1,
-  title: '',
-  body: '',
-  headRefName: '',
-  baseRefName: 'main',
-  state: 'OPEN',
-  isDraft: false,
-  reviewDecision: '',
-  statusCheckRollup: [],
-  url: 'u',
-  ...o,
-})
-
-/** What `gh pr list --state all` answers: no draft, review or check fields. */
-const light = (p: any) => {
-  const { isDraft, reviewDecision, statusCheckRollup, ...rest } = p
-  return rest
+/** A repository at `/proj` with the given branch lines and log records. */
+function git(o: { refs?: string[]; log?: string[] } = {}) {
+  return fakeRunner({
+    'git rev-parse --show-toplevel': ok('/proj\n'),
+    'git for-each-ref': ok((o.refs ?? []).join('\n')),
+    'git log': ok((o.log ?? []).join('\n')),
+  })
 }
 
-function baseReplies(items: object[], prs: object[] | null, extra: Record<string, any> = {}) {
-  return {
-    'relic search': ok(searchJson(items as any)),
-    'git for-each-ref --format': ok(refsOut),
-    'git for-each-ref --merged=refs/remotes/origin/main': ok('refs/heads/main\nrefs/remotes/origin/main\n'),
-    'git log': ok(logOut),
-    'gh repo view': prs
-      ? ok(JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' } }))
-      : { code: 127, missing: true },
-    'gh pr list --state open': ok(JSON.stringify((prs ?? []).filter((p: any) => p.state === 'OPEN'))),
-    'gh pr list --state all': ok(JSON.stringify((prs ?? []).map(light))),
-    ...extra,
-  }
-}
+const deps = (host: HostService, run = git()) => ({ run, now: NOW, cwd: '/proj', connect: async () => host })
+const byNumber = <T extends { number: number }>(items: T[]) => new Map(items.map(i => [i.number, i]))
 
-const deps = (run: ReturnType<typeof fakeRunner>) => ({
-  run,
-  now: NOW,
-  cwd: '/proj',
-  projectRoot: '/proj',
-})
-
-describe('buildStatus with gh', () => {
-  test('open pull requests keep checks and review; merged ones come from the light listing', async () => {
-    const run = fakeRunner(
-      baseReplies([item(3), item(4)], [
-        pr({ number: 7, title: 'Do WORK-03', isDraft: true, reviewDecision: 'APPROVED', statusCheckRollup: [{ conclusion: 'FAILURE' }, { conclusion: 'SUCCESS' }] }),
-        pr({ number: 8, headRefName: 'work/WORK-04-y', state: 'MERGED', isDraft: true, reviewDecision: 'APPROVED', statusCheckRollup: [{ conclusion: 'FAILURE' }] }),
-      ]),
-    )
-    const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
-    const prs = (id: string) => m.items.find(i => i.id === id)!.pullRequests
-    expect(prs('WORK-03')).toMatchObject([{ number: 7, state: 'OPEN', isDraft: true, reviewDecision: 'APPROVED', failingChecks: 1 }])
-    expect(prs('WORK-04')).toMatchObject([{ number: 8, state: 'MERGED', isDraft: false, reviewDecision: '', failingChecks: 0 }])
-    expect(m.items.find(i => i.id === 'WORK-04')!.label).toBe('ready-to-close')
-    const lists = run.calls.filter(c => c.cmd === 'gh' && c.args[0] === 'pr')
-    expect(lists.map(c => c.args[3]).sort()).toEqual(['all', 'open'])
-    const fields = (state: string) => lists.find(c => c.args[3] === state)!.args.at(-1)!
-    expect(fields('open')).toContain('statusCheckRollup')
-    expect(fields('all')).not.toMatch(/statusCheckRollup|reviewDecision|isDraft/)
-  })
-
-  test('an open pull request missing from the all-states window is still listed, and truncation follows that window', async () => {
-    const many = Array.from({ length: 200 }, (_, i) => pr({ number: 1000 + i, state: 'MERGED' }))
-    const run = fakeRunner(
-      baseReplies([item(3)], many, {
-        'gh pr list --state open': ok(JSON.stringify([pr({ number: 5, title: 'Do WORK-03' })])),
-      }),
-    )
-    const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
-    expect(m.items[0]!.pullRequests.map(p => p.number)).toEqual([5])
-    expect(m.notes.some(n => n.includes('hit its limit'))).toBe(true)
-  })
-
-  test('derives each label and the links between items', async () => {
-    const items = [
-      item(1, { links: ['w/WORK-02.md'], metadata: { id: 'WORK-01', waiting: 'Which DB?', origin: ['https://e.x/1', 'https://e.x/2'] } }),
-      item(2),
-      item(3),
-      item(4),
-      item(5),
-    ]
-    const prs = [
-      pr({ number: 7, title: 'Do WORK-03', state: 'OPEN', reviewDecision: 'CHANGES_REQUESTED', statusCheckRollup: [{ conclusion: 'FAILURE' }] }),
-      pr({ number: 8, headRefName: 'work/WORK-04-y', state: 'MERGED' }),
-    ]
-    const run = fakeRunner(
-      baseReplies(items, prs, {
-        'gh api graphql': ok(JSON.stringify({ data: { repository: { p7: { reviewThreads: { nodes: [{ isResolved: false }, { isResolved: true }, { isResolved: false }] } } } } })),
-      }),
-    )
-    const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
-    const by = Object.fromEntries(m.items.map(i => [i.id, i]))
-    expect(by['WORK-01'].label).toBe('waiting')
-    expect(by['WORK-01'].waiting).toBe('Which DB?')
-    expect(by['WORK-01'].origins).toEqual(['https://e.x/1', 'https://e.x/2'])
-    expect(by['WORK-02'].origins).toBeUndefined()
-    expect(by['WORK-01'].links).toEqual([{ id: 'WORK-02', title: 'Item 2', label: 'in-flight' }])
-    expect(by['WORK-02'].label).toBe('in-flight')
-    expect(by['WORK-03'].label).toBe('in-review')
-    expect(by['WORK-03'].pullRequests[0].unresolvedThreads).toBe(2)
-    expect(by['WORK-03'].pullRequests[0].failingChecks).toBe(1)
-    expect(by['WORK-04'].label).toBe('ready-to-close')
-    expect(by['WORK-05'].label).toBe('not-started')
-    expect(m.items.map(i => i.label)).toEqual(['waiting', 'ready-to-close', 'in-review', 'in-flight', 'not-started'])
-    expect(m.defaultBranch).toBe('main')
-    // two gh PR listings (open, all), one graphql, no git-only merged read
-    expect(run.calls.filter(c => c.cmd === 'gh' && c.args[0] === 'pr')).toHaveLength(2)
-    expect(run.calls.filter(c => c.cmd === 'gh' && c.args[0] === 'api')).toHaveLength(1)
-    // for-each-ref, log, worktree list
-    expect(run.calls.filter(c => c.cmd === 'git')).toHaveLength(3)
-    const text = renderHuman(m)
-    expect(text).toContain('changes requested · 2 unresolved threads · 1 failing check')
-    expect(text).toContain('→ WORK-02 in flight')
-  })
-
-  test('reads GitHub stack membership with the threads and shows it', async () => {
-    const prs = [
-      pr({ number: 7, title: 'Do WORK-03', baseRefName: 'feature' }),
-      pr({ number: 8, title: 'Do WORK-04' }),
-    ]
-    const run = fakeRunner(
-      baseReplies([item(3), item(4)], prs, {
-        'gh api graphql': ok(JSON.stringify({ data: { repository: {
-          p7: { reviewThreads: { nodes: [] }, stack: { number: 24, size: 6, baseRefName: 'feature' }, stackEntry: { position: 3 } },
-          p8: { reviewThreads: { nodes: [] }, stack: null, stackEntry: null },
-        } } })),
-      }),
-    )
-    const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
-    const by = Object.fromEntries(m.items.map(i => [i.id, i]))
-    expect(by['WORK-03'].pullRequests[0].stack).toEqual({ number: 24, position: 3, size: 6, base: 'feature' })
-    expect(by['WORK-04'].pullRequests[0].stack).toBeUndefined()
-    expect(by['WORK-03'].label).toBe('in-review')
-    expect(renderHuman(m)).toContain('PR #7 stack #24 3 of 6 onto feature')
-    expect(run.calls.filter(c => c.cmd === 'gh' && c.args[0] === 'api')).toHaveLength(1)
-  })
-
-  test('a host without stacked pull requests still gets its threads', async () => {
-    const run = fakeRunner(
-      baseReplies([item(3)], [pr({ number: 7, title: 'Do WORK-03' })], {
-        'gh api graphql': (args: string[]) =>
-          args.at(-1)!.includes('stackEntry')
-            ? fail("Field 'stack' doesn't exist on type 'PullRequest'")
-            : ok(JSON.stringify({ data: { repository: { p7: { reviewThreads: { nodes: [{ isResolved: false }] } } } } })),
-      }),
-    )
-    const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
-    expect(m.items[0]!.pullRequests[0]!.unresolvedThreads).toBe(1)
-    expect(m.items[0]!.pullRequests[0]!.stack).toBeUndefined()
-    expect(m.notes).toEqual([])
-  })
-
-  test('shows the age of an item that carries created, and nothing for one without', async () => {
-    const run = fakeRunner(baseReplies([item(1, { metadata: { id: 'WORK-01', created: '2026-06-07T12:00:00Z' } }), item(4)], []))
-    const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
-    const byId = Object.fromEntries(m.items.map(i => [i.id, i]))
-    expect(byId['WORK-01']).toMatchObject({ created: '2026-06-07T12:00:00Z', createdAgeSeconds: 3 * 86400 })
-    expect(byId['WORK-04']!.created).toBeUndefined()
-    expect(byId['WORK-04']!.createdAgeSeconds).toBeUndefined()
-    const text = renderHuman(m)
-    expect(text).toContain('Item 1  ·  -  ·  created 3d')
-    expect(text).toMatch(/Item 4 {2}· {2}-\n/)
-  })
-
-  test('sorts by last activity within a label, newest first', async () => {
-    const run = fakeRunner(baseReplies([item(2), item(3)], []))
-    const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
-    expect(m.items.map(i => i.id)).toEqual(['WORK-03', 'WORK-02'])
-    expect(m.items[0].ageSeconds).toBe(86400)
-    expect(Object.keys(m).includes('stale')).toBe(false)
-  })
-
-  test('narrows to ids and rejects unknown ones', async () => {
-    const run = fakeRunner(baseReplies([item(2), item(3)], []))
-    const m = await buildStatus(deps(run), { kind: 'work', ids: ['work-03'] })
-    expect(m.items.map(i => i.id)).toEqual(['WORK-03'])
-    await expect(buildStatus(deps(run), { kind: 'work', ids: ['WORK-99'] })).rejects.toThrow(/WORK-99/)
-  })
-
-  test('federation: root repository only, with a limitation', async () => {
-    const run = fakeRunner(baseReplies([item(2, { project: ['root', 'api'] }), item(3)], []))
-    const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
-    expect(m.notes.join(' ')).toMatch(/Federation.*root repository only/)
-    expect(run.calls.filter(c => c.cmd === 'git' && c.args[0] === 'log')).toHaveLength(1)
-  })
-})
-
-describe('federated evidence per member root', () => {
-  const refs = (branch: string) =>
-    `refs/heads/main\tm1\t2026-06-01T00:00:00+00:00\t\nrefs/heads/${branch}\tb\t2026-06-08T12:00:00+00:00\t`
-  const members = () => [
-    { address: ['root'], root: '.' },
-    { address: ['root', 'api'], root: 'api' },
-  ]
-  const items = [item(1), item(2, { project: ['root', 'api'] })]
-  /** Per-folder replies: toplevels maps a folder to its repository top level (absent: not a repository). */
-  function runner(projects: { address: string[]; root: string }[] | undefined, toplevels: Record<string, string>, branches: Record<string, string> = {}) {
-    const search = searchJson(items as any)
-    return fakeRunner({
-      'relic search': ok(projects ? withProjects(search, projects) : search),
-      'git rev-parse --show-toplevel': (_a, cwd) => (cwd && toplevels[cwd] ? ok(toplevels[cwd] + '\n') : fail('fatal: not a git repository', 128)),
-      'git for-each-ref --format': (_a, cwd) => (cwd && branches[cwd] ? ok(refs(branches[cwd])) : fail('fatal: not a git repository', 128)),
-      'git log': ok(''),
-      'gh repo view': ok(JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' } })),
-      'gh pr list': ok('[]'),
+describe('the board', () => {
+  const host = () =>
+    fakeHost({
+      issues: [
+        issue(1, { labels: ['waiting'] }),
+        issue(2),
+        issue(3),
+        issue(4),
+        issue(5, { body: 'After #1 and #3, not #5, #99 or other/repo#2.\n\n```\n#4\n```', title: 'Then #2' }),
+        issue(6),
+      ],
+      comments: { 1: [{ body: `${WAITING_MARKER}\n\nWhich database?\nMore detail.` }] },
+      pullRequests: [
+        pr(11, { title: 'Ready (#2)', ...merged }),
+        pr(12, { head: 'issue/3-x', reviewDecision: 'CHANGES_REQUESTED', failingChecks: 1, unresolvedThreads: 2 }),
+        pr(13, { body: 'Closes #4', base: 'dev', mergeCommit: 'abc', ...merged }),
+      ],
+      onBranch: { abc: false },
     })
-  }
-  const logCalls = (r: ReturnType<typeof fakeRunner>) => r.calls.filter(c => c.cmd === 'git' && c.args[0] === 'log')
 
-  test('a monorepo with two members is read once', async () => {
-    const run = runner(members(), { '/proj': '/proj', '/proj/api': '/proj' }, { '/proj': 'work/WORK-02-x' })
-    const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
-    expect(logCalls(run)).toHaveLength(1)
-    expect(run.calls.filter(c => c.cmd === 'gh' && c.args[0] === 'pr')).toHaveLength(2)
-    expect(m.items.find(i => i.id === 'WORK-02')!.branches).toHaveLength(1)
-    expect(m.notes.join(' ')).not.toMatch(/Federation/)
+  test('gives one item per label, in board order', async () => {
+    const m = await buildStatus(deps(host(), git({ refs: [branchLine('issue/5-y')] })), [])
+    expect(m.items.map(i => [i.number, i.label])).toEqual([
+      [1, 'waiting'], [2, 'ready-to-close'], [3, 'in-review'], [4, 'landing'], [5, 'in-flight'], [6, 'not-started'],
+    ])
+    expect(m).toMatchObject({ formatVersion: 2, root: '/proj', repo, defaultBranch: 'main', notes: [], untracked: [] })
+    const by = byNumber(m.items)
+    expect(by.get(1)!.waiting).toBe('Which database?')
+    expect(by.get(2)!.waiting).toBeUndefined()
+    expect(by.get(2)!.pullRequests).toMatchObject([{ number: 11, closes: false, landing: 'landed', baseRef: 'main' }])
+    expect(by.get(4)!.pullRequests).toMatchObject([{ number: 13, closes: true, landing: 'merged', baseRef: 'dev' }])
+    expect(by.get(5)!.links).toEqual([
+      { id: '#2', title: 'Issue 2', label: 'ready-to-close' },
+      { id: '#1', title: 'Issue 1', label: 'waiting' },
+      { id: '#3', title: 'Issue 3', label: 'in-review' },
+    ])
+    expect(by.get(6)).toMatchObject({
+      id: '#6', title: 'Issue 6', url: 'https://example.test/o/r/issues/6', author: 'dev', trusted: true,
+      created: DATE, createdAgeSeconds: 9 * 86400, lastActivity: DATE, ageSeconds: 9 * 86400, branches: [], trailerCommits: 0,
+    })
+
+    const text = renderHuman(m)
+    expect(text).toContain('o/r · 6 items · default branch main')
+    expect(text).toContain('Waiting on you (1)\n  #1  Issue 1')
+    expect(text).toContain('? Which database?')
+    expect(text).toContain('PR #11 merged')
+    expect(text).toContain('PR #12 changes requested · 2 unresolved threads · 1 failing check')
+    expect(text).toContain('Landing (1)')
+    expect(text).toContain('PR #13 via dev')
+    expect(text).toContain('1 branch')
+    expect(text).toContain('→ #3 in review')
+    expect(text).not.toContain('from outside')
   })
 
-  test('a member with its own nested repository is read in that repository', async () => {
-    const run = runner(members(), { '/proj': '/proj', '/proj/api': '/proj/api' }, { '/proj': 'work/WORK-01-x', '/proj/api': 'work/WORK-02-y' })
-    const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
-    expect(logCalls(run)).toHaveLength(2)
-    const by = Object.fromEntries(m.items.map(i => [i.id, i]))
-    expect(by['WORK-02'].branches.map(b => b.name)).toEqual(['work/WORK-02-y'])
-    expect(by['WORK-01'].branches.map(b => b.name)).toEqual(['work/WORK-01-x'])
+  test('a doubtful landing puts the item under landing and asks to check by hand', async () => {
+    const host = fakeHost({
+      issues: [issue(1)],
+      pullRequests: [
+        pr(2, { body: 'Refs #1', base: 'dev', mergeCommit: 'abc', ...merged }),
+        pr(3, { head: 'dev', ...merged, mergedAt: '2026-06-03T12:00:00Z' }),
+      ],
+      onBranch: { abc: false },
+    })
+    const m = await buildStatus(deps(host), [])
+    expect(m.items[0]).toMatchObject({ label: 'landing', pullRequests: [{ number: 2, landing: 'doubt' }] })
+    expect(renderHuman(m)).toContain('PR #2 via dev · check by hand')
   })
 
-  test('without projects the root repository is used, with the pre-2.4.0 note', async () => {
-    const run = runner(undefined, { '/proj': '/proj' }, { '/proj': 'work/WORK-02-x' })
-    const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
-    expect(run.calls.some(c => c.args[0] === 'rev-parse')).toBe(false)
-    expect(m.notes.join(' ')).toMatch(/Federation.*2\.4\.0/)
+  test('an open pull request beside a landed one reads in review', async () => {
+    const host = fakeHost({ issues: [issue(1)], pullRequests: [pr(2, { body: 'Closes #1', ...merged }), pr(3, { body: 'Refs #1' })] })
+    const m = await buildStatus(deps(host), [])
+    expect(m.items[0]!.label).toBe('in-review')
   })
 
-  test('a member outside any repository has no Git evidence and says so', async () => {
-    const run = runner(members(), { '/proj': '/proj' }, { '/proj': 'work/WORK-01-x' })
-    const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
-    const by = Object.fromEntries(m.items.map(i => [i.id, i]))
-    expect(by['WORK-02'].branches).toEqual([])
-    expect(by['WORK-01'].branches).toHaveLength(1)
-    expect(m.notes.join(' ')).toMatch(/\/proj\/api: Git evidence unavailable/)
+  test('a branch alone, or a commit trailer alone, is in flight', async () => {
+    const host = fakeHost({ issues: [issue(12), issue(13)] })
+    const run = git({ refs: [branchLine('issue/12-x', '2026-06-08T12:00:00Z')], log: [trailer('c', '#13', '2026-06-09T12:00:00Z')] })
+    const m = await buildStatus(deps(host, run), [])
+    expect(m.items.map(i => [i.number, i.label, i.lastActivity])).toEqual([
+      [13, 'in-flight', '2026-06-09T12:00:00Z'],
+      [12, 'in-flight', '2026-06-08T12:00:00Z'],
+    ])
+    expect(m.items[1]!.branches).toEqual([{ name: 'issue/12-x', remote: false, date: '2026-06-08T12:00:00Z' }])
+    expect(m.items[0]!.trailerCommits).toBe(1)
+    expect(renderHuman(m)).toContain('1 trailer commit')
+  })
+
+  test('last activity counts the tied pull requests and the issue itself', async () => {
+    const host = fakeHost({
+      issues: [issue(1, { updatedAt: '2026-06-05T12:00:00Z' }), issue(2)],
+      pullRequests: [pr(3, { body: 'Refs #2', updatedAt: '2026-06-07T12:00:00Z' })],
+    })
+    const m = byNumber((await buildStatus(deps(host), [])).items)
+    expect(m.get(1)!.lastActivity).toBe('2026-06-05T12:00:00Z')
+    expect(m.get(2)!.lastActivity).toBe('2026-06-07T12:00:00Z')
+  })
+
+  test('the question is the newest trusted one, and empty when there is none', async () => {
+    const host = fakeHost({
+      issues: [issue(1, { labels: ['Waiting'] }), issue(2, { labels: ['waiting'] })],
+      comments: {
+        1: [
+          { body: `${WAITING_MARKER}\nOld?`, createdAt: '2026-06-02T00:00:00Z' },
+          { body: `${WAITING_MARKER}\nKept?`, createdAt: '2026-06-03T00:00:00Z' },
+          { body: `${WAITING_MARKER}\nForged?`, trusted: false, createdAt: '2026-06-04T00:00:00Z' },
+        ],
+      },
+    })
+    const m = byNumber((await buildStatus(deps(host), [])).items)
+    expect(m.get(1)).toMatchObject({ label: 'waiting', waiting: 'Kept?' })
+    expect(m.get(2)).toMatchObject({ label: 'waiting', waiting: '' })
+    expect(renderHuman(await buildStatus(deps(host), []))).toContain('(no question written)')
+  })
+
+  test('reads comments only of waiting issues, a few at a time, and fails when one cannot be read', async () => {
+    const issues = Array.from({ length: 20 }, (_, i) => issue(i + 1, i < 12 ? { labels: ['waiting'] } : {}))
+    const host = fakeHost({ issues })
+    let running = 0
+    let peak = 0
+    const read: number[] = []
+    const listComments = host.listComments
+    host.listComments = async n => {
+      read.push(n)
+      peak = Math.max(peak, ++running)
+      await Bun.sleep(1)
+      running--
+      return listComments(n)
+    }
+    await buildStatus(deps(host), [])
+    expect(read.sort((a, b) => a - b)).toEqual(issues.slice(0, 12).map(i => i.number))
+    expect(peak).toBeGreaterThan(1)
+    expect(peak).toBeLessThanOrEqual(5)
+
+    const failing = fakeHost({ issues, failOn: m => (m === 'listComments' ? new HostError('network', 'No network.') : undefined) })
+    await expect(buildStatus(deps(failing), [])).rejects.toThrow('No network.')
+  })
+
+  test('origins and trust come from the issue author', async () => {
+    const body = '<!-- ranni:origin https://e.x/1 -->\n<!-- ranni:origin https://e.x/2 -->\n\nText'
+    const host = fakeHost({ issues: [issue(1, { body }), issue(2, { body, author: 'stranger', trusted: false })] })
+    const m = await buildStatus(deps(host), [])
+    const by = byNumber(m.items)
+    expect(by.get(1)!.origins).toEqual(['https://e.x/1', 'https://e.x/2'])
+    expect(by.get(2)).toMatchObject({ author: 'stranger', trusted: false })
+    expect(by.get(2)!.origins).toBeUndefined()
+    expect(renderHuman(m)).toMatch(/#2 {2}Issue 2 .*from outside/)
+  })
+
+  test('says when a pull request listing is truncated', async () => {
+    const pullRequests = Array.from({ length: 201 }, (_, i) => pr(100 + i, { state: 'CLOSED' }))
+    const m = await buildStatus(deps(fakeHost({ pullRequests })), [])
+    expect(m.notes).toEqual(['The pull request listing of o/r stopped at 200, so older ones are missing and landed work may look unlanded.'])
+  })
+
+  test('strips control characters from text written by others', async () => {
+    const evil = '\x1b]0;x\x07\x1b[2J\x9b31m\u202e'
+    const host = fakeHost({
+      issues: [issue(1, { title: `A${evil}B`, labels: ['waiting'] }), issue(2, { body: '#1' })],
+      comments: { 1: [{ body: `${WAITING_MARKER}\nC${evil}D?` }] },
+      pullRequests: [pr(3, { title: `E${evil}F`, head: `g${evil}h`, author: `i${evil}j` })],
+    })
+    const run = git({ refs: [branchLine(`issue/2-${evil}`)] })
+    const text = renderHuman(await buildStatus(deps(host, run), []))
+    expect(text).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e]/)
+    expect(text).toContain('A]0;x[2J31mB')
+    expect(text).toContain('C]0;x[2J31mD?')
+    expect(text).toContain('E]0;x[2J31mF')
   })
 })
 
-describe('evidence from the root repository\'s submodules', () => {
-  const refs = (dflt: string, branch?: string) =>
-    [`refs/heads/${dflt}\tm1\t2026-06-01T00:00:00+00:00\t`, ...(branch ? [`refs/heads/${branch}\tb\t2026-06-08T12:00:00+00:00\t`] : [])].join('\n')
-  function setup(checkedOut: boolean) {
-    const root = mkdtempSync(join(tmpdir(), 'ranni-sub-'))
-    writeFileSync(join(root, '.gitmodules'), '[submodule "backend"]\n\tpath = apps/backend\n')
-    const sub = join(root, 'apps/backend')
-    const prsOf = (cwd?: string) => (cwd === sub ? [pr({ number: 408, title: 'fix: versions', headRefName: 'ticket/WORK-01-versions', baseRefName: 'master', state: 'MERGED' }), pr({ number: 9, title: 'Do WORK-02', state: 'OPEN', baseRefName: 'master' })] : [])
-    const run = fakeRunner({
-      'relic search': ok(searchJson([item(1), item(2), item(3)] as any)),
-      'git config --file .gitmodules': (_a, cwd) => (cwd === root ? ok('submodule.backend.path apps/backend\n') : fail('', 1)),
-      'git rev-parse --show-toplevel': (_a, cwd) => (cwd === sub && checkedOut ? ok(sub + '\n') : ok(root + '\n')),
-      'git for-each-ref --format': (_a, cwd) => ok(cwd === sub ? refs('master', 'ticket/WORK-03-x') : refs('main')),
-      'git log': ok(''),
-      'gh repo view': (_a, cwd) => ok(JSON.stringify({ nameWithOwner: cwd === sub ? 'o/backend' : 'o/mono', defaultBranchRef: { name: cwd === sub ? 'master' : 'main' } })),
-      'gh pr list --state open': (_a, cwd) => ok(JSON.stringify(prsOf(cwd).filter((p: any) => p.state === 'OPEN'))),
-      'gh pr list --state all': (_a, cwd) => ok(JSON.stringify(prsOf(cwd).map(light))),
-      'gh api graphql': ok(JSON.stringify({ data: { repository: {} } })),
-    })
-    return { root, run }
-  }
+describe('narrowing by id', () => {
+  const host = () => fakeHost({ issues: [issue(11), issue(12, { body: '#11' }), issue(9, { state: 'closed' })], pullRequests: [pr(20)] })
 
-  test('a root item counts pull requests and branches in a checked-out submodule; merged by its own default branch', async () => {
-    const { root, run } = setup(true)
-    try {
-      const m = await buildStatus({ run, now: NOW, cwd: root, projectRoot: root }, { kind: 'work', ids: [] })
-      const by = Object.fromEntries(m.items.map(i => [i.id, i]))
-      expect(by['WORK-01'].label).toBe('ready-to-close')
-      expect(by['WORK-01'].pullRequests.map(p => p.number)).toEqual([408])
-      expect(by['WORK-02'].label).toBe('in-review')
-      expect(by['WORK-03'].label).toBe('in-flight')
-      expect(by['WORK-03'].branches.map(b => b.name)).toEqual(['ticket/WORK-03-x'])
+  test('takes 12 or #12, shows one item and no untracked pull requests', async () => {
+    for (const id of ['12', '#12']) {
+      const m = await buildStatus(deps(host()), [parseId(id)])
+      expect(m.items.map(i => i.number)).toEqual([12])
+      expect(m.items[0]!.links.map(l => l.id)).toEqual(['#11'])
       expect(m.untracked).toEqual([])
-    } finally {
-      rmSync(root, { recursive: true, force: true })
     }
   })
-
-  test('a submodule that is not checked out is skipped with a note', async () => {
-    const { root, run } = setup(false)
-    try {
-      const m = await buildStatus({ run, now: NOW, cwd: root, projectRoot: root }, { kind: 'work', ids: [] })
-      expect(m.items.find(i => i.id === 'WORK-01')!.label).toBe('not-started')
-      expect(m.notes.join(' ')).toContain('Submodule apps/backend is not checked out')
-    } finally {
-      rmSync(root, { recursive: true, force: true })
+  test('a closed or unknown number fails', async () => {
+    for (const n of [9, 77]) {
+      await expect(buildStatus(deps(host()), [n])).rejects.toThrow(`#${n} is not an open issue of o/r.`)
+    }
+  })
+  test('parseId refuses anything else', () => {
+    expect(parseId('#123')).toBe(123)
+    for (const bad of ['', '#', '0', '12a', '##1', '-1', 'TICKET-1', '9'.repeat(30)]) {
+      expect(() => parseId(bad)).toThrow(/not an issue id/)
     }
   })
 })
 
-describe('gh missing fallback', () => {
-  test('shows Git evidence only and says what is missing', async () => {
-    const run = fakeRunner(baseReplies([item(2), item(3), item(4)], null))
-    const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
-    expect(m.sources.host).toEqual({ available: false, reason: 'gh is not installed' })
-    expect(m.notes.join(' ')).toContain('gh is not installed')
-    expect(m.items.find(i => i.id === 'WORK-02')!.label).toBe('in-flight')
-    expect(m.items.every(i => i.pullRequests.length === 0)).toBe(true)
-    expect(renderHuman(m)).toContain('! Git host evidence unavailable')
+describe('pull requests tied to no issue', () => {
+  test('are the open ones by people whose ties name no issue, newest first', async () => {
+    const host = fakeHost({
+      issues: [issue(1), issue(2, { state: 'closed' })],
+      pullRequests: [
+        pr(10, { title: 'Tied (#1)' }),
+        pr(11, { body: 'Closes #2' }),
+        pr(12, { title: 'Fixes item #500', head: 'fix/login', author: 'bia', reviewDecision: 'APPROVED', unresolvedThreads: 1, updatedAt: '2026-06-09T12:00:00Z' }),
+        pr(13, { title: 'Older', isDraft: true, author: 'caio' }),
+        pr(14, { title: 'Bump', authorIsBot: true }),
+        pr(15, { title: 'Landed', ...merged }),
+        pr(16, { title: 'Thrown away', state: 'CLOSED' }),
+        pr(17, { title: 'Huge #99999999999' }),
+      ],
+    })
+    const asked: number[][] = []
+    const getIssues = host.getIssues
+    host.getIssues = numbers => (asked.push(numbers), getIssues(numbers))
+    const m = await buildStatus(deps(host), [])
+    expect(m.untracked.map(p => p.number)).toEqual([12, 13, 17])
+    expect(m.untracked[0]).toMatchObject({ author: 'bia', head: 'fix/login', reviewDecision: 'APPROVED', unresolvedThreads: 1, ageSeconds: 86400 })
+    expect(m.untracked[0]).not.toHaveProperty('body')
+    expect(m.untracked[0]).not.toHaveProperty('repo')
+    expect(asked.map(a => a.toSorted((x, y) => x - y))).toEqual([[2, 500]])
+    const text = renderHuman(m)
+    expect(text).toContain('Pull requests with no issue (3)')
+    expect(text).toContain('#12  Fixes item #500  ·  @bia  ·  1d')
+    expect(text).toContain('fix/login  ·  approved · 1 unresolved thread')
+    expect(text).toContain('(draft)')
   })
 
-  test('a branch fully merged into the default branch is merged evidence', async () => {
-    const run = fakeRunner(
-      baseReplies([item(2)], null, {
-        'git for-each-ref --merged=refs/remotes/origin/main': ok('refs/heads/main\nrefs/heads/work/WORK-02-x\n'),
-      }),
-    )
-    const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
-    expect(m.items[0].label).toBe('ready-to-close')
-    expect(renderHuman(m)).toContain('branch work/WORK-02-x merged into main')
-  })
-
-  test('a trailer commit on the default branch is merged evidence after its branch is gone', async () => {
-    const run = fakeRunner(baseReplies([item(3)], null, { 'git rev-list': ok('c1\n') }))
-    const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
-    expect(m.items[0].label).toBe('ready-to-close')
-    expect(m.items[0].mergedTrailerCommits).toBe(1)
-    expect(renderHuman(m)).toContain('1 trailer commit on main')
-  })
-
-  test('an empty branch on the default tip is not merged evidence', async () => {
-    const run = fakeRunner(
-      baseReplies([item(2)], null, {
-        'git for-each-ref --format': ok(refsOut.replace('b2', 'm1')),
-        'git for-each-ref --merged=refs/remotes/origin/main': ok('refs/heads/main\nrefs/heads/work/WORK-02-x\n'),
-      }),
-    )
-    const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
-    expect(m.items[0].label).toBe('in-flight')
-  })
-
-  test('relic failures stop the command', async () => {
-    const run = fakeRunner({ 'relic search': fail("error: unknown option '--kind'") })
-    await expect(buildStatus(deps(run), { kind: 'work', ids: [] })).rejects.toThrow(/structured search/)
+  test('show even with no open issue', async () => {
+    const m = await buildStatus(deps(fakeHost({ pullRequests: [pr(1)] })), [])
+    expect(renderHuman(m)).toContain('No open issues.')
+    expect(renderHuman(m)).toContain('Pull requests with no issue (1)')
   })
 })
 
-describe('helpers', () => {
-  test('classifies gh failures', () => {
-    expect(classifyGhFailure('', true)).toBe('gh is not installed')
-    expect(classifyGhFailure('To get started with GitHub CLI, please run: gh auth login', false)).toContain('not authenticated')
-    expect(classifyGhFailure('error connecting to api.github.com: dial tcp: lookup', false)).toContain('no network')
-    expect(classifyGhFailure('no git remotes found', false)).toContain('no GitHub remote')
-    expect(classifyGhFailure('none of the git remotes configured point to a known GitHub host. use `gh auth login`', false)).toContain('no GitHub remote')
+describe('submodules', () => {
+  const dirs: string[] = []
+  afterAll(() => dirs.forEach(d => rmSync(d, { recursive: true, force: true })))
+
+  function setup(o: { checkedOut?: boolean; sub?: HostService } = {}) {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), 'ranni-sub-')))
+    dirs.push(top)
+    writeFileSync(join(top, '.gitmodules'), '')
+    const dir = join(top, 'apps/backend')
+    mkdirSync(dir, { recursive: true })
+    const root = fakeHost({ issues: [issue(12), issue(13), issue(14)] })
+    const sub =
+      o.sub ??
+      fakeHost({
+        repo: { ...repo, name: 'backend' },
+        defaultBranch: 'master',
+        pullRequests: [
+          pr(8, { body: 'Closes o/r#12', base: 'master', ...merged }),
+          pr(9, { body: 'Closes #13', head: 'issue/13-own' }),
+          pr(10, { title: 'Loose', base: 'master' }),
+        ],
+      })
+    const run = fakeRunner({
+      'git config --file .gitmodules': ok('submodule.backend.path apps/backend\n'),
+      'git rev-parse --show-toplevel': (_a, cwd) => ok(cwd === dir && o.checkedOut !== false ? `${dir}\n` : `${top}\n`),
+      'git for-each-ref': (_a, cwd) => ok(cwd === dir ? branchLine('issue/14-own') : ''),
+      'git log': (_a, cwd) => ok(cwd === dir ? [trailer('a', '#13'), trailer('b', 'o/r#14')].join('\n') : ''),
+    })
+    const connected: string[] = []
+    const connect = async (cwd: string) => (connected.push(cwd), cwd === dir ? sub : root)
+    return { deps: { run, now: NOW, cwd: top, connect }, connected, dir }
+  }
+
+  test('a full reference to the root counts its work; its own numbers do not', async () => {
+    const m = await buildStatus(setup().deps, [])
+    const by = byNumber(m.items)
+    expect(by.get(12)).toMatchObject({ label: 'ready-to-close', pullRequests: [{ number: 8, repo: 'apps/backend', closes: true, landing: 'landed' }] })
+    expect(by.get(13)).toMatchObject({ label: 'not-started', pullRequests: [], branches: [] })
+    expect(by.get(14)).toMatchObject({ label: 'in-flight', trailerCommits: 1, branches: [] })
+    // #9 names only the submodule's own issue, so this board does not track it.
+    expect(m.untracked.map(p => [p.number, p.repo])).toEqual([[9, 'apps/backend'], [10, 'apps/backend']])
+    expect(m.notes).toEqual([])
+    expect(renderHuman(m)).toContain('PR apps/backend#8 merged')
   })
-  test('parses pull requests', () => {
-    const p = parsePr({ number: 3, state: 'merged', baseRefName: 'main', isDraft: true, reviewDecision: 'APPROVED' })
-    expect(p).toMatchObject({ number: 3, state: 'MERGED', isDraft: true, reviewDecision: 'APPROVED' })
+
+  test('one that is not checked out is a note, and is never asked about', async () => {
+    const s = setup({ checkedOut: false })
+    const m = await buildStatus(s.deps, [])
+    expect(m.notes).toEqual(['Submodule apps/backend is not checked out, so its branches, commits and pull requests are missing.'])
+    expect(s.connected).toEqual([s.deps.cwd])
+    expect(s.deps.run.calls.filter(c => c.args[0] === 'log')).toHaveLength(1)
+  })
+
+  test('one whose host fails is a note, and exit status 0', async () => {
+    for (const method of ['readRepository', 'listPullRequests']) {
+      const sub = fakeHost({ failOn: m => (m === method ? new HostError('forbidden', 'No access.') : undefined) })
+      const s = setup({ sub })
+      let out = ''
+      const code = await main(['status', '--json'], s.deps.cwd, { out: t => (out += t), err: () => {} }, { run: s.deps.run, connect: s.deps.connect })
+      expect(code).toBe(0)
+      expect(JSON.parse(out).notes).toEqual(['Submodule apps/backend: its branches, commits and pull requests are missing. No access.'])
+    }
+  })
+})
+
+describe('the status command', () => {
+  async function status(args: string[], host: HostService) {
+    let out = ''
+    let err = ''
+    const code = await main(['status', ...args], '/proj', { out: t => (out += t), err: t => (err += t) }, { run: git(), connect: async () => host })
+    return { code, out, err }
+  }
+
+  test('a failing root host exits 1 with its message only', async () => {
+    const host = fakeHost({ failOn: m => (m === 'listOpenIssues' ? new HostError('auth', 'No token.') : undefined) })
+    expect(await status([], host)).toEqual({ code: 1, out: '', err: 'ranni: No token.\n' })
+  })
+  test('turned off issues say so', async () => {
+    const host = fakeHost()
+    host.readRepository = async () => ({ defaultBranch: 'main', issuesEnabled: false })
+    expect(await status([], host)).toEqual({ code: 1, out: '', err: 'ranni: Issues are turned off in o/r.\n' })
+  })
+  test('narrows by id and rejects --kind', async () => {
+    const host = fakeHost({ issues: [issue(1), issue(2)] })
+    const r = await status(['#2', '--json'], host)
+    expect(JSON.parse(r.out).items.map((i: { id: string }) => i.id)).toEqual(['#2'])
+    expect((await status(['--kind', 'work'], host)).err).toBe('ranni: Unknown option --kind.\n')
+    expect((await status(['--kind=work'], host)).err).toBe('ranni: Unknown option --kind=work.\n')
   })
   test('formats ages', () => {
     expect(formatAge(30)).toBe('now')
     expect(formatAge(3 * 3600)).toBe('3h')
     expect(formatAge(3 * 86400)).toBe('3d')
     expect(formatAge(30 * 86400)).toBe('4w')
-  })
-})
-
-describe('undeclared work kind', () => {
-  const withYaml = async (yaml: string) => {
-    const dir = mkdtempSync(join(tmpdir(), 'ranni-kind-'))
-    try {
-      writeFileSync(join(dir, 'relic.yaml'), yaml)
-      const run = fakeRunner(baseReplies([], []))
-      return await buildStatus({ ...deps(run), projectRoot: dir }, { kind: 'work', ids: [] })
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
-  }
-
-  test('says the kind is not declared and how to fix it', async () => {
-    const m = await withYaml('topology:\n  specs: .relic/specs\n  records:\n    adr: .relic/records/decisions\n')
-    expect(m.notes.join(' ')).toContain('relic.yaml declares no "work" record kind')
-    expect(renderHuman(m)).toContain('Run `ranni init')
-  })
-
-  test('stays quiet when the kind is declared under journal, even with no records map', async () => {
-    const m = await withYaml('topology:\n  specs: .relic/specs\n  journal:\n    work: .relic/journal/work\n')
-    expect(m.notes.join(' ')).not.toContain('declares no')
-  })
-
-  test('stays quiet when the kind is declared but has no items', async () => {
-    const m = await withYaml('topology:\n  specs: .relic/specs\n  records:\n    work: .relic/records/work\n')
-    expect(m.notes.join(' ')).not.toContain('declares no')
-  })
-})
-
-describe('the kind ranni.md names', () => {
-  const shared = (docs: { path: string; kind?: string; project?: string[] }[]) =>
-    JSON.stringify({
-      formatVersion: 1,
-      results: docs.map(d => ({ type: 'document', path: d.path, id: 'SHARED-ranni', memberships: ['shared'], ...(d.project ? { project: d.project } : {}), metadata: d.kind ? { 'ranni-kind': d.kind } : {} })),
-    })
-
-  test('parses it, ignores federation members, and refuses two different kinds', () => {
-    expect(parseRanniKind(shared([]))).toBeUndefined()
-    expect(parseRanniKind(shared([{ path: '.relic/shared/ranni.md', kind: 'ticket' }]))).toBe('ticket')
-    expect(parseRanniKind(shared([{ path: 'a', kind: 'ticket' }, { path: 'b', kind: 'task', project: ['root', 'api'] }]))).toBe('ticket')
-    expect(() => parseRanniKind(shared([{ path: 'a', kind: 'ticket' }, { path: 'b', kind: 'task' }]))).toThrow(/different work kinds/)
-  })
-
-  test('status without --kind searches that kind and reads its trailer', async () => {
-    const run = fakeRunner({
-      'relic search --kind shared --meta ranni-kind': ok(shared([{ path: '.relic/shared/ranni.md', kind: 'ticket' }])),
-      'relic search --kind ticket': ok(searchJson([{ id: 'TICKET-01', path: 't/TICKET-01.md' }])),
-      'git for-each-ref --format': ok(refsOut),
-      'git log': ok('c9\x1f2026-06-09T12:00:00+00:00\x1fTICKET-01\x1e'),
-      'gh repo view': ok(JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' } })),
-      'gh pr list --state open': ok(JSON.stringify([pr({ number: 9, body: 'Ticket: TICKET-01' })])),
-      'gh pr list --state all': ok(JSON.stringify([light(pr({ number: 9, body: 'Ticket: TICKET-01' }))])),
-      'gh api graphql': ok(JSON.stringify({ data: {} })),
-    })
-    const m = await buildStatus(deps(run), { ids: [] })
-    expect(m.kind).toBe('ticket')
-    expect(m.items[0]).toMatchObject({ id: 'TICKET-01', label: 'in-review', trailerCommits: 1 })
-    const log = run.calls.find(c => c.cmd === 'git' && c.args[0] === 'log')!
-    expect(log.args.join(' ')).toContain('trailers:key=Ticket,')
-  })
-
-  test('falls back to the work kind when no ranni.md names one', async () => {
-    const run = fakeRunner(baseReplies([item(1)], []))
-    const m = await buildStatus(deps(run), { ids: [] })
-    expect(m.kind).toBe('work')
-  })
-})
-
-describe('pull requests no work item claims', () => {
-  const author = (login: string, is_bot = false) => ({ author: { login, is_bot }, updatedAt: '2026-06-09T12:00:00Z' })
-  const prs = [
-    pr({ number: 7, title: 'Do WORK-03', ...author('ana') }),
-    pr({ number: 9, title: 'Fix the login copy', headRefName: 'fix/login', reviewDecision: 'APPROVED', ...author('bia') }),
-    pr({ number: 10, title: 'Older open one', headRefName: 'chore/x', isDraft: true, ...author('caio'), updatedAt: '2026-06-01T12:00:00Z' }),
-    pr({ number: 11, title: 'Bump yaml', headRefName: 'dependabot/npm/yaml', ...author('app/dependabot', true) }),
-    pr({ number: 12, title: 'Bump bun', headRefName: 'renovate/bun', ...author('renovate[bot]') }),
-    pr({ number: 13, title: 'Landed without a ticket', state: 'MERGED', ...author('ana') }),
-    pr({ number: 14, title: 'Thrown away', state: 'CLOSED', ...author('ana') }),
-  ]
-
-  test('lists open human pull requests no item names, newest first, with review evidence', async () => {
-    const graphql = ok(JSON.stringify({ data: { repository: { p7: { reviewThreads: { nodes: [] } }, p9: { reviewThreads: { nodes: [{ isResolved: false }] } }, p10: { reviewThreads: { nodes: [] } } } } }))
-    const run = fakeRunner(baseReplies([item(3)], prs, { 'gh api graphql': graphql }))
-    const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
-    expect(m.untracked.map(p => p.number)).toEqual([9, 10])
-    expect(m.untracked[0]).toMatchObject({ author: 'bia', head: 'fix/login', reviewDecision: 'APPROVED', unresolvedThreads: 1, ageSeconds: 86400 })
-    expect(m.untracked[1]).toMatchObject({ isDraft: true })
-    expect(m.untracked[0]).not.toHaveProperty('body')
-    expect(m.untracked[0]).not.toHaveProperty('repo')
-    // The work item's own pull request is asked for first.
-    const q = run.calls.find(c => c.args[0] === 'api')!.args.at(-1)!
-    expect(q.indexOf('p7:')).toBeLessThan(q.indexOf('p9:'))
-  })
-
-  test('narrowing by id leaves them out', async () => {
-    const run = fakeRunner(baseReplies([item(3)], prs, { 'gh api graphql': ok('{"data":{"repository":{}}}') }))
-    const m = await buildStatus(deps(run), { kind: 'work', ids: ['WORK-03'] })
-    expect(m.untracked).toEqual([])
-  })
-
-  test('without gh there are none, and the board still renders', async () => {
-    const run = fakeRunner(baseReplies([item(3)], null))
-    const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
-    expect(m.untracked).toEqual([])
-  })
-
-  test('the human board shows them after the items, and even with no items', async () => {
-    const run = fakeRunner(baseReplies([], prs, { 'gh api graphql': ok('{"data":{"repository":{}}}') }))
-    const m = await buildStatus(deps(run), { kind: 'work', ids: [] })
-    const out = renderHuman(m)
-    expect(out).toContain('Pull requests with no work (3)')
-    expect(out).toContain('#7   Do WORK-03  ·  @ana  ·  1d\n  #9 ')
-    expect(out).toContain('#9   Fix the login copy  ·  @bia  ·  1d')
-    expect(out).toContain('fix/login  ·  approved')
-    expect(out).toContain('chore/x  ·  (draft)')
-    expect(out).not.toContain('Bump')
   })
 })

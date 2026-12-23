@@ -1,14 +1,19 @@
-export type Label = 'waiting' | 'ready-to-close' | 'in-review' | 'in-flight' | 'not-started'
+/** In the order the board prints them. */
+export type Label = 'waiting' | 'ready-to-close' | 'in-review' | 'landing' | 'in-flight' | 'not-started'
 
-export const LABEL_ORDER: Label[] = ['waiting', 'ready-to-close', 'in-review', 'in-flight', 'not-started']
+export const LABEL_ORDER: Label[] = ['waiting', 'ready-to-close', 'in-review', 'landing', 'in-flight', 'not-started']
 
 export const LABEL_TEXT: Record<Label, string> = {
   waiting: 'Waiting on you',
   'ready-to-close': 'Ready to close',
   'in-review': 'In review',
+  landing: 'Landing',
   'in-flight': 'In flight',
   'not-started': 'Not started',
 }
+
+// Leftover of ticket files (WorkItem, ItemSource, LinkRef): Tasks 10 and 12 remove it with src/import.ts,
+// src/worktree.ts and src/relic.ts.
 
 /** A work item as Relic's search read model describes it. */
 export interface WorkItem {
@@ -50,20 +55,16 @@ export interface BranchEvidence {
   tip: string
   /** ISO date of the tip commit. */
   date: string
-  /** Fully merged into the default branch. Only computed in Git-only mode. */
-  merged?: boolean
 }
 
 export interface CommitEvidence {
   sha: string
   date: string
-  /** On the default branch. Only computed in Git-only mode. */
-  merged?: boolean
 }
 
 export interface GitEvidence {
   branches: BranchEvidence[]
-  /** Commits carrying a Work: trailer for the identity. */
+  /** Commits whose trailers name the issue. */
   commits: CommitEvidence[]
 }
 
@@ -95,20 +96,4 @@ export interface PullRequestStack {
   size: number
   /** The branch the stack targets. */
   base: string
-}
-
-export interface Evidence {
-  git: GitEvidence
-  pullRequests: PullRequestEvidence[]
-  /**
-   * Merged without the item's own Git host saying so: a branch or trailer commit on the default branch when the
-   * host is unavailable, or a pull request merged into the default branch of another repository status read.
-   */
-  mergedByGit: boolean
-}
-
-export interface Derived {
-  label: Label
-  /** Newest commit or branch tip tied to the identity, ISO. */
-  lastActivity?: string
 }

@@ -2,12 +2,9 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { renderHuman } from '../src/render'
-import { buildStatus } from '../src/status'
-import { parseWorktrees } from '../src/worktree'
+import { searchWork } from '../src/relic'
+import { listWorktrees, overlayWorktrees, parseWorktrees, readWorktrees } from '../src/worktree'
 import { fail, fakeRunner, ok, searchJson } from './fakes'
-
-const NOW = new Date('2026-06-10T12:00:00Z')
 
 describe('parseWorktrees', () => {
   test('reads paths and branches, flags prunable, skips bare', () => {
@@ -43,7 +40,7 @@ describe('parseWorktrees', () => {
   })
 })
 
-describe('status with worktrees', () => {
+describe('work items across worktrees', () => {
   const dirs: string[] = []
   afterEach(() => {
     for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
@@ -70,17 +67,21 @@ describe('status with worktrees', () => {
 
   function runner(porcelain: string, byCwd: Record<string, object[] | 'fail'>) {
     return fakeRunner({
-      'relic search --kind shared': ok(searchJson([])),
       'relic search --kind ticket': (_a, cwd) => {
         const v = byCwd[cwd ?? '']
         if (v === 'fail') return fail('boom')
         return ok(searchJson((v ?? []) as any))
       },
       'git worktree list': ok(porcelain),
-      'git for-each-ref --format': ok(''),
-      'git log': ok(''),
-      'gh repo view': { code: 127, missing: true },
     })
+  }
+
+  /** The checkout's items overlaid with the worktrees' copies, as import reads them. */
+  async function read(run: ReturnType<typeof fakeRunner>, root: string) {
+    const notes: string[] = []
+    const { items } = await searchWork(run, root, 'ticket')
+    const reads = await readWorktrees(run, root, 'ticket', await listWorktrees(run, root), notes)
+    return { items: overlayWorktrees(items, reads, notes), notes }
   }
 
   test("the worktree whose branch names an item wins; other items stay the checkout's", async () => {
@@ -93,7 +94,7 @@ describe('status with worktrees', () => {
       [root]: [t(1), t(2)],
       [join(base, 'wt-a', 'app')]: [t(1, { metadata: { id: 'TICKET-001', waiting: 'Ship it?' } }), t(2, { label: 'stale copy' }), t(3)],
     })
-    const m = await buildStatus({ run, now: NOW, cwd: root, projectRoot: root }, { kind: 'ticket', ids: [] })
+    const m = await read(run, root)
     const by = Object.fromEntries(m.items.map(i => [i.id, i]))
     expect(by['TICKET-001'].waiting).toBe('Ship it?')
     expect(by['TICKET-001'].source).toEqual({ root: join(base, 'wt-a', 'app'), branch: 'ticket/TICKET-001-a' })
@@ -103,13 +104,12 @@ describe('status with worktrees', () => {
     // Only the worktree whose branch carries an identity of the kind is searched.
     const searched = run.calls.filter(c => c.cmd === 'relic' && c.args[2] === 'ticket')
     expect(searched).toHaveLength(2)
-    expect(renderHuman(m)).toContain('worktree ticket/TICKET-001-a')
   })
 
   test('an item that exists only in its worktree is added', async () => {
     const { base, root, porcelain } = layout([{ name: 'wt-a', branch: 'ticket/TICKET-004-new' }])
     const run = runner(porcelain, { [root]: [t(1)], [join(base, 'wt-a', 'app')]: [t(1), t(4)] })
-    const m = await buildStatus({ run, now: NOW, cwd: root, projectRoot: root }, { kind: 'ticket', ids: [] })
+    const m = await read(run, root)
     expect(m.items.map(i => i.id).sort()).toEqual(['TICKET-001', 'TICKET-004'])
     expect(m.items.find(i => i.id === 'TICKET-004')!.source?.branch).toBe('ticket/TICKET-004-new')
   })
@@ -127,21 +127,20 @@ describe('status with worktrees', () => {
       [join(base, 'wt-b', 'app')]: [t(1, { label: 'from b' })],
       [join(base, 'wt-c', 'app')]: 'fail',
     })
-    const m = await buildStatus({ run, now: NOW, cwd: root, projectRoot: root }, { kind: 'ticket', ids: [] })
+    const m = await read(run, root)
     expect(m.items.find(i => i.id === 'TICKET-001')!.title).toBe('from a')
     expect(m.items.find(i => i.id === 'TICKET-002')!.source).toBeUndefined()
     expect(m.notes.some(n => n.includes('TICKET-001 is named by branches ticket/TICKET-001-a and ticket/TICKET-001-b'))).toBe(true)
     expect(m.notes.some(n => n.includes('wt-c') && n.includes('could not be read'))).toBe(true)
   })
 
-  test('without Git worktrees, status reads the checkout only', async () => {
+  test('without Git worktrees, only the checkout is read', async () => {
     const { root } = layout([])
     const run = fakeRunner({
-      'relic search --kind shared': ok(searchJson([])),
       'relic search --kind ticket': ok(searchJson([t(1)])),
       'git worktree list': fail('fatal: not a git repository', 128),
     })
-    const m = await buildStatus({ run, now: NOW, cwd: root, projectRoot: root }, { kind: 'ticket', ids: [] })
+    const m = await read(run, root)
     expect(m.items.map(i => i.id)).toEqual(['TICKET-001'])
   })
 })

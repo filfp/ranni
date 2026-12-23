@@ -3,7 +3,7 @@ import { branchIssue, declaredRefs, mentionedRefs, type IssueRef, type RefContex
 
 export interface Tie { pr: HostPullRequest; closes: boolean }
 
-const sameRepository = (a: RepoRef, b: RepoRef) =>
+export const sameRepository = (a: RepoRef, b: RepoRef) =>
   [a.host, a.owner, a.name].join('/').toLowerCase() === [b.host, b.owner, b.name].join('/').toLowerCase()
 
 /** The issues of `home` that a pull request of `source` is tied to: branch, title, `Refs` line, closing keyword. Pure. */
