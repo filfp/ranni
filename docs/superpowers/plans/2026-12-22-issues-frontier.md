@@ -70,7 +70,7 @@ Work has landed when it is on the default branch. GitHub ignores closing keyword
 
 ### Labels, first that applies
 
-`waiting` → `in-review` (an open tied PR) → `ready-to-close` (a tied PR landed) → `landing` (merged, not on the default branch yet, or a doubt) → `in-flight` (branches or commits) → `not-started`. The board prints them in the order `waiting`, `ready-to-close`, `in-review`, `landing`, `in-flight`, `not-started`.
+`waiting` → `in-review` (an open tied PR) → `ready-to-close` (a tied PR landed and no merged one is still on its way) → `landing` (merged, not on the default branch yet, or a doubt) → `in-flight` (branches or commits) → `not-started`. The board prints them in the order `waiting`, `ready-to-close`, `in-review`, `landing`, `in-flight`, `not-started`.
 
 An open PR now outranks a landed one, so an item with a second part in review no longer reads as ready to close.
 
