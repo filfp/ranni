@@ -2,10 +2,10 @@ import { RanniError } from './errors'
 import { sameRepository } from './evidence'
 import { installHook, type HookState } from './hook'
 import type { HostIssue, HostPullRequest, HostService } from './host/types'
-import { slugOf } from './import'
+import { cutTitle, slugOf } from './import'
 import { findOpenIssue, given } from './item'
 import { questionOf } from './markers'
-import { branchIssue, declaredRefs } from './refs'
+import { branchIssue, declaredRefs, unlinked } from './refs'
 import { readIssueRepository, waitingLabel, type Deps } from './status'
 
 export function branchFor(issue: { number: number; title: string }): string {
@@ -118,7 +118,9 @@ export async function runSubmit(
   const description = existing
     ? declares(existing.body) ? undefined : withLine(existing.body)
     : text.split('\n').at(-1) === line && declares(text) ? text : withLine(text)
-  const title = (o.title ?? issue.title).replace(/[\r\n]+/g, ' ').trim()
+  // An issue's title may be a stranger's: as the default it must tie no other issue.
+  const fallback = () => cutTitle(unlinked(issue.title, { repo: host.repo, issueUrl: host.issueUrl }), host.limits.title)
+  const title = (o.title ?? fallback()).replace(/[\r\n]+/g, ' ').trim()
   if (!existing && (!title || title.length > host.limits.title)) {
     throw new RanniError(`The title must have between 1 and ${host.limits.title} characters.`)
   }

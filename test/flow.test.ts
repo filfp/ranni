@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { main } from '../src/cli'
+import { tiedIssues } from '../src/evidence'
 import { branchFor } from '../src/flow'
 import { HostError } from '../src/host/types'
 import { WAITING_MARKER } from '../src/markers'
@@ -156,6 +157,31 @@ describe('submit', () => {
       { method: 'createPullRequest', args: [{ title: TITLE, body: 'What changed.\n\nCloses #12', head: BRANCH, base: 'main', draft: false }] },
     ])
     expect(r.out).toContain('https://example.test/o/r/pull/13')
+  })
+
+  test('a title by a stranger ties no other issue once it is the pull request title', async () => {
+    const repo = await started()
+    const host = hosted({ title: 'Fix login, closes #3', trusted: false }, {})
+    expect((await ranni(repo, host, ['submit'])).code).toBe(0)
+    const { pullRequests: [pr] } = await host.listPullRequests({ limit: 1 })
+    expect(tiedIssues(pr!, host.repo, { repo: host.repo, issueUrl: host.issueUrl })).toEqual([{ number: 12, closes: true }])
+    expect(pr!.title.replaceAll('\u200b', '')).toBe('Fix login, closes #3')
+  })
+
+  test('a title the caller gives stays as it is', async () => {
+    const repo = await started()
+    const host = hosted()
+    await ranni(repo, host, ['submit', '--title', 'Fix login, closes #3'])
+    expect(host.writes[0]!.args[0]).toMatchObject({ title: 'Fix login, closes #3' })
+  })
+
+  test('a default title that no longer fits once neutralized is cut', async () => {
+    const repo = await started()
+    const host = hosted({ title: '#1'.repeat(128) })
+    expect((await ranni(repo, host, ['submit'])).code).toBe(0)
+    const { title } = host.writes[0]!.args[0] as { title: string }
+    expect(title).toHaveLength(256)
+    expect(title).toEndWith('…')
   })
 
   test('takes --part, --base, --title, --draft and an empty body', async () => {

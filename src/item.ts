@@ -1,5 +1,5 @@
 import { RanniError } from './errors'
-import type { HostComment, HostIssue, HostService } from './host/types'
+import { HostError, type HostComment, type HostIssue, type HostService } from './host/types'
 import { NOTE_MARKER, WAITING_MARKER } from './markers'
 import { MAX_NUMBER, readIssueRepository, slug, waitingLabel } from './status'
 
@@ -45,12 +45,14 @@ export async function findOpenIssue(host: HostService, number: number): Promise<
 }
 
 /** A write that follows another: its failure says what is already done, and what to do next. */
-async function afterWrite(done: string, write: Promise<void>, next = ''): Promise<void> {
+export async function afterWrite(done: string, write: Promise<unknown>, next = ''): Promise<void> {
   try {
     await write
   } catch (e) {
     if (!(e instanceof RanniError)) throw e
-    throw new RanniError([done, e.message, next].filter(Boolean).join(' '))
+    const message = [done, e.message, next].filter(Boolean).join(' ')
+    // The kind says whether a later write can do better.
+    throw e instanceof HostError ? new HostError(e.kind, message) : new RanniError(message)
   }
 }
 

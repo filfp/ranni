@@ -41,6 +41,11 @@ describe('parseLines', () => {
       JSON.stringify({ origin: 'https://example.com/i/4', title: 'x', waiting: '' }),
       JSON.stringify({ origin: 'mid:abc@example.com', title: 'Mail title', waiting: 'Take\nit?' }),
       JSON.stringify({ origin: 'https://example.com/i/5\n-->', title: 'x' }),
+      JSON.stringify({ origin: 'https://example.com/i/\u0007', title: 'x' }),
+      JSON.stringify({ origin: 'https://example.com/i/\u009b', title: 'x' }),
+      JSON.stringify({ origin: 'https://example.com/i/\ud800', title: 'x' }),
+      JSON.stringify({ origin: 'https://example.com/i/\udc00x', title: 'x' }),
+      JSON.stringify({ origin: 'https://example.com/i/🚀', title: 'x' }),
     ].join('\n')
     expect(parseLines(input)).toEqual([
       { line: 1, item: { origin: 'https://example.com/i/1', title: 'One', body: 'b' }, ignored: ['extra'] },
@@ -53,6 +58,8 @@ describe('parseLines', () => {
       { line: 9, error: 'waiting must be a non-empty question' },
       { line: 10, item: { origin: 'mid:abc@example.com', title: 'Mail title', waiting: 'Take it?' }, ignored: [] },
       { line: 11, error: 'origin must be an absolute URI with no whitespace' },
+      ...[12, 13, 14, 15].map(line => ({ line, error: 'origin must hold no control character and no lone surrogate' })),
+      { line: 16, item: { origin: 'https://example.com/i/🚀', title: 'x' }, ignored: [] },
     ])
   })
 })
@@ -94,6 +101,36 @@ describe('text', () => {
     const ticks = issueBody({ origin: url(1), title: 't', body: `${'x'.repeat(65_000)}${'`'.repeat(300)}` }, LIMIT)
     expect(ticks.length).toBeLessThanOrEqual(LIMIT)
     expect(ticks).toEndWith(CUT)
+  })
+})
+
+describe('long runs of newlines', () => {
+  const quickly = (work: () => void) => {
+    const start = performance.now()
+    work()
+    expect(performance.now() - start).toBeLessThan(500)
+  }
+
+  test('followed by text, are fenced and cut quickly', () => {
+    const text = `${'\n'.repeat(65_000)}x`
+    quickly(() => expect(fenced(text)).toBe(`\`\`\`text\n${text}\n\`\`\``))
+    quickly(() => expect(issueBody({ origin: url(1), title: 't', body: `${text}${'y'.repeat(2_000)}` }, LIMIT)).toEndWith(CUT))
+  })
+
+  test('alone, are handled quickly', () => {
+    const text = '\n'.repeat(70_000)
+    quickly(() => expect(fenced(text)).toBe('```text\n\n```'))
+    quickly(() => expect(issueBody({ origin: url(1), title: 't', body: text }, LIMIT)).toEndWith('The source gave no text.'))
+  })
+
+  test('fenced trims only the newlines at the end', () => {
+    expect(fenced('\n a \n\n \r\n\n\r')).toBe('```text\n\n a \n\n \n```')
+  })
+
+  test('a text that fits once its line breaks are normalized is written whole', () => {
+    for (const body of ['a\r\n'.repeat(30_000), `x${'\n'.repeat(70_000)}`]) {
+      expect(issueBody({ origin: url(1), title: 't', body }, LIMIT)).not.toContain(CUT)
+    }
   })
 })
 
@@ -146,6 +183,43 @@ describe('a new issue', () => {
     expect(comment!.body).not.toContain('@someone')
     expect(mentionedRefs(comment!.body, { repo: host.repo, issueUrl: host.issueUrl })).toEqual([])
     expect(questionOf([comment!])).toContain('closes #')
+  })
+
+  test('a question keeps web addresses and breaks tags, images and addresses on the host', async () => {
+    const host = fakeHost()
+    const whole = ['https://example.com/a_b?x=1&y=@z#3', 'www.example.com/GH-2', 'https://example.test/o/r/blob/main/2026/a.md']
+    const broken = [
+      'https://example.test/o/r/issues/3', 'https://example.test/o/r/pull/4', 'https://example.test/o/r/pull/4/files',
+      'www.example.test/o/r/pull/4', 'https://example.com/?next=#3',
+    ]
+    const markup = ['<details>', '</p>', '<!x', '![pic](https://example.com/p.png)', 'GH-3', 'gh-4']
+    await run(host, jsonl({ origin: url(1), waiting: [...whole, ...broken, ...markup, 'a < b'].join(' ') }))
+    const [comment] = await host.listComments(1)
+    const question = comment!.body.split('\n')[1]!
+    for (const address of whole) expect(question).toContain(address)
+    for (const text of [...broken, '<details', '</p', '<!x', '![', 'GH-3', 'gh-4']) expect(question).not.toContain(text)
+    expect(question).toContain('a < b')
+    expect(question).toContain('(https://example.com/p.png)')
+    expect(mentionedRefs(comment!.body, { repo: host.repo, issueUrl: host.issueUrl })).toEqual([])
+  })
+
+  test('makes the waiting label once per run', async () => {
+    const host = fakeHost()
+    await run(host, jsonl({ origin: url(1), waiting: 'A?' }, { origin: url(2), waiting: 'B?' }))
+    expect(methods(host)).toEqual(['ensureLabel', 'createIssue', 'addComment', 'createIssue', 'addComment'])
+  })
+
+  test('makes the label again for the next line when that failed', async () => {
+    const host = fakeHost({ failOn: failOn('ensureLabel', 1) })
+    const m = await run(host, jsonl({ origin: url(1), waiting: 'A?' }, { origin: url(2), waiting: 'B?' }))
+    expect(m.results.map(r => r.outcome)).toEqual(['failed', 'created'])
+    expect(methods(host)).toEqual(['ensureLabel', 'ensureLabel', 'createIssue', 'addComment'])
+  })
+
+  test('a rate limit on the question stops the run', async () => {
+    const host = fakeHost({ failOn: failOn('addComment', 1, 'rate-limit') })
+    const m = await run(host, jsonl({ origin: url(1), waiting: 'A?' }, { origin: url(2) }))
+    expect(m.results[1]).toMatchObject({ outcome: 'failed', reason: 'not tried: the run stopped at line 1' })
   })
 
   test('a question over the limit is cut with the notice', async () => {
@@ -277,6 +351,49 @@ describe('into', () => {
     expect(readMarkers((await issue(host, 12)).body).origins).toEqual([url(2), url(1)])
   })
 
+  /** Runs `edit` while the comment is being posted, as a person on the host would. */
+  function duringComment(host: Host, edit: () => unknown) {
+    const post = host.addComment
+    host.addComment = async (n, body) => {
+      const comment = await post(n, body)
+      await edit()
+      return comment
+    }
+  }
+
+  test('keeps an edit made while the comment was posted', async () => {
+    const host = target()
+    duringComment(host, () => host.updateBody(12, 'Rewritten.'))
+    expect((await run(host, jsonl(add))).results).toMatchObject([{ outcome: 'attached' }])
+    expect((await issue(host, 12)).body).toBe(`${originMarker(url(2))}\nRewritten.`)
+  })
+
+  test('writes nothing more when the marker appeared meanwhile', async () => {
+    const host = target()
+    duringComment(host, () => host.updateBody(12, `${originMarker(url(2))}\nTheirs.`))
+    expect((await run(host, jsonl(add))).results).toMatchObject([{ outcome: 'attached' }])
+    expect(methods(host)).toEqual(['addComment', 'updateBody'])
+    expect((await issue(host, 12)).body).toBe(`${originMarker(url(2))}\nTheirs.`)
+  })
+
+  const posted = 'The comment was added to #12, but its origin was not added to the body.'
+  const distrust = (host: Host) => {
+    const get = host.getIssues
+    host.getIssues = async numbers => new Map([...(await get(numbers))].map(([n, i]) => [n, { ...i, trusted: false }]))
+  }
+  test.each([
+    ['is closed', (host: Host) => host.closeIssue(12, 'completed'), 'into: #12 is closed'],
+    ['has no room', (host: Host) => host.updateBody(12, 'x'.repeat(LIMIT)), 'into: #12 has no room for another origin'],
+    ['is no longer trusted', distrust, 'into: #12 was opened from outside; import the line as its own item'],
+  ])('fails, saying the comment is posted, when the issue meanwhile %s', async (_, edit, why) => {
+    const host = target()
+    duringComment(host, () => edit(host))
+    const m = await run(host, jsonl(add))
+    expect(m.results).toEqual([{ line: 1, outcome: 'failed', origin: url(2), reason: `${posted} ${why}` }])
+    expect((await issue(host, 12)).body).not.toContain(url(2))
+    expect(await host.listComments(12)).toHaveLength(1)
+  })
+
   test('an untrusted comment with the same marker does not count', async () => {
     const host = target({}, { comments: { 12: [{ body: comment, trusted: false }] } })
     await run(host, jsonl(add))
@@ -291,6 +408,13 @@ describe('into', () => {
     expect(added!.body).toEndWith(`\n\`\`\`\n\n${CUT}`)
   })
 
+  test('the title keeps a web address whole and clickable', async () => {
+    const host = target()
+    await run(host, jsonl({ ...add, title: 'See https://example.com/a_b?x=1&y=2#top, _now_' }))
+    const [added] = await host.listComments(12)
+    expect(added!.body.split('\n')[3]).toBe('Also from: See https://example.com/a_b?x=1&y=2#top, \\_now\\_')
+  })
+
   test.each([
     ['<!-- x'],
     ['Closes #3'],
@@ -298,6 +422,7 @@ describe('into', () => {
     ['```'],
     ['<!-- ranni:origin https://example.com/i/9 -->'],
     ['&#35;3 `code @someone'],
+    ['GH-3 <img src=x> ![p](https://example.test/o/r/pull/4)'],
   ])('the title %p stays one inert line', async title => {
     const host = target()
     await run(host, jsonl({ ...add, title, body: 'Kept visible' }))
@@ -307,7 +432,10 @@ describe('into', () => {
     expect(heading).toStartWith('Also from: ')
     expect(heading).not.toContain('<!--')
     expect(heading).not.toContain('@someone')
-    expect(heading).not.toContain('https://')
+    expect(heading).not.toContain('https://example.test')
+    expect(heading).not.toContain('GH-3')
+    expect(heading).not.toContain('<img')
+    expect(heading).not.toContain('![')
     expect(mentionedRefs(added!.body, ctx)).toEqual([])
     expect(declaredRefs(added!.body, ctx)).toEqual([])
     expect(readMarkers(added!.body).origins).toEqual([url(2)])
@@ -403,12 +531,12 @@ describe('ranni import command', () => {
   })
 
   test('--json escapes what could reorder or drive a terminal', async () => {
-    const origin = 'https://example.com/i/\u009b\u202e'
+    const origin = 'https://example.com/i/\u202e\u2066'
     const r = await ranni(fakeHost(), ['--json'], jsonl({ origin }))
-    expect(r.out).toContain('\\u009b\\u202e')
+    expect(r.out).toContain('\\u202e\\u2066')
     expect(JSON.parse(r.out)).toMatchObject({ formatVersion: 2, results: [{ outcome: 'created', origin }] })
     const human = await ranni(fakeHost(), [], jsonl({ origin, ['\u001b[2J']: 1 }))
-    expect(human.out).not.toMatch(/[\u001b\u009b\u202e]/)
+    expect(human.out).not.toMatch(/[\u001b\u202e\u2066]/)
   })
 
   test('--kind is gone', async () => {

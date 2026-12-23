@@ -1,7 +1,8 @@
 import { RanniError } from './errors'
 import { HostError, type HostIssue, type HostService } from './host/types'
-import { WAITING_LABEL } from './item'
+import { afterWrite, WAITING_LABEL } from './item'
 import { NOTE_MARKER, originMarker, readMarkers, sameOrigin, WAITING_MARKER } from './markers'
+import { unlinked, type RefContext } from './refs'
 import { printable } from './render'
 import { MAX_NUMBER, parseId, readIssueRepository, slug, type Deps } from './status'
 
@@ -22,6 +23,9 @@ const URI = /^[A-Za-z][A-Za-z0-9+.-]*:\S+$/
 
 /** Control characters and Unicode line and paragraph separators. */
 const BREAKS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g
+
+/** What no address holds: control characters and halves of a surrogate pair. */
+const UNFIT = /[\p{Cc}\p{Cs}]/u
 
 export const oneLine = (s: string) => s.replace(BREAKS, ' ').replace(/\s+/g, ' ').trim()
 
@@ -46,6 +50,7 @@ export function parseLines(input: string): ParsedLine[] {
     if (typeof o.origin !== 'string' || !URI.test(o.origin)) {
       return out.push({ line, error: 'origin must be an absolute URI with no whitespace' })
     }
+    if (UNFIT.test(o.origin)) return out.push({ line, error: 'origin must hold no control character and no lone surrogate' })
     if (typeof o.title !== 'string' || !oneLine(o.title)) return out.push({ line, error: 'title must be non-empty text' })
     if (o.body !== undefined && typeof o.body !== 'string') return out.push({ line, error: 'body must be text' })
     if (o.waiting !== undefined && (typeof o.waiting !== 'string' || !oneLine(o.waiting))) {
@@ -87,9 +92,18 @@ export function slugOf(title: string): string {
   return (at > 20 ? cut.slice(0, at) : cut).replace(/-+$/, '')
 }
 
+/** Line breaks as `\n`, and none at the end. */
+function normalized(text: string): string {
+  const lines = text.replace(/\r\n?/g, '\n')
+  // By index: a pattern anchored at the end is quadratic on a long run of line breaks before other text.
+  let end = lines.length
+  while (end > 0 && lines[end - 1] === '\n') end--
+  return lines.slice(0, end)
+}
+
 /** A fence longer than any backtick run in the text, so the text cannot close it. */
 export function fenced(text: string): string {
-  const body = text.replace(/\r\n?/g, '\n').replace(/\n+$/, '')
+  const body = normalized(text)
   const longest = Math.max(0, ...[...body.matchAll(/`+/g)].map(m => m[0].length))
   const fence = '`'.repeat(Math.max(3, longest + 1))
   return `${fence}text\n${body}\n${fence}`
@@ -123,31 +137,32 @@ function within(head: string, text: string, limit: number, render: (text: string
 }
 
 const withSource = (head: string, body: string | undefined, limit: number) =>
-  body?.trim() ? within(head, body, limit, fenced) : `${head}The source gave no text.`
+  // Measured as it is written, so that a text which fits is never cut.
+  body?.trim() ? within(head, normalized(body), limit, fenced) : `${head}The source gave no text.`
 
 /** The body of a new issue (002-import, "The issue it writes"). Pure. */
 export function issueBody(item: ImportItem, limit: number): string {
   return withSource(`${originMarker(item.origin)}\n\n## Intent\n\n## Origin\n\n`, item.body, limit)
 }
 
-const issueTitle = (title: string, limit: number) => (title.length <= limit ? title : `${prefix(title, limit - 1)}…`)
+export const cutTitle = (title: string, limit: number) => (title.length <= limit ? title : `${prefix(title, limit - 1)}…`)
 
-/** Breaks, unseen by a reader, what would be read as a reference, a mention or a link. */
-const unlinked = (text: string) => text.replace(/#(?=\d)|@(?=\w)|:(?=\/\/)|\bwww(?=\.)/g, '$&\u200b')
+/** In a title outside a fence, Markdown is to read none of it as structure. */
+const escaped = (text: string) => text.replace(/[\\`*_[\]~&>]/g, '\\$&').replace(/</g, '&lt;')
 
-/** A title as part of a line outside a fence, where Markdown reads none of it as structure. */
-const inHeading = (title: string) => unlinked(title.replace(/[\\`*_[\]~&>]/g, '\\$&').replace(/</g, '&lt;'))
+/** In a question, no HTML, so no marker either, and no image. */
+const untagged = (text: string) => text.replace(/<(?=[A-Za-z/!?])/g, '&lt;').replace(/!(?=\[)/g, '!\u200b')
 
 /** The comment an `into` line adds (002-import, "Into an existing issue"). */
-function intoComment(item: ImportItem, limits: HostService['limits']): string {
-  const title = inHeading(issueTitle(item.title, limits.title))
+function intoComment(item: ImportItem, ctx: RefContext, limits: HostService['limits']): string {
+  const title = unlinked(cutTitle(item.title, limits.title), ctx, escaped)
   return withSource(`${NOTE_MARKER}\n${originMarker(item.origin)}\n\nAlso from: ${title}\n\n`, item.body, limits.body)
 }
 
 /** The comment that asks a line's question, as `ranni wait` writes it, with the stranger's text made inert. */
-function questionComment(question: string, limit: number): string {
-  // No HTML comment, so no marker; no fence that would hide the notice of a cut.
-  const inert = unlinked(question.replace(/<(?=!)/g, '&lt;').replace(/^(?=```|~~~)/, '\\'))
+function questionComment(question: string, ctx: RefContext, limit: number): string {
+  // No fence, which would hide the notice of a cut.
+  const inert = unlinked(question.replace(/^(?=```|~~~)/, '\\'), ctx, untagged)
   return within(`${WAITING_MARKER}\n`, inert, limit, text => text)
 }
 
@@ -179,8 +194,8 @@ export interface ImportModel {
 /** Errors after which no later line can do better. */
 const STOPS = new Set<HostError['kind']>(['rate-limit', 'auth', 'network'])
 
-/** A line that breaks the contract, found before any of its writes. */
-class Invalid extends Error {}
+/** A line that breaks the contract. After a write it is reported as `failed`, like any other error. */
+class Invalid extends RanniError {}
 
 const named = (issue: HostIssue): Named => ({ id: `#${issue.number}`, url: issue.url })
 
@@ -189,26 +204,28 @@ function checkLength(host: HostService, ...texts: string[]): void {
   if (texts.some(t => t.length > host.limits.body)) throw new Invalid('origin is too long for the host')
 }
 
-/** A write that follows another: its failure says what is already done. */
-async function afterWrite(done: string, write: Promise<unknown>): Promise<void> {
-  try {
-    await write
-  } catch (e) {
-    if (!(e instanceof HostError)) throw e
-    throw new HostError(e.kind, `${done} ${e.message}`)
-  }
+/** What the lines of one run share. */
+interface Run {
+  host: HostService
+  dryRun: boolean
+  /** The bodies a dry run would have written. */
+  planned: Map<number, string>
+  /** Makes the waiting label, once. */
+  ensureWaiting: () => Promise<void>
 }
 
+const context = (host: HostService): RefContext => ({ repo: host.repo, issueUrl: host.issueUrl })
+
 /** Creates the line's issue; undefined on a dry run. */
-async function create(host: HostService, item: ImportItem, dryRun: boolean): Promise<Named | undefined> {
+async function create({ host, dryRun, ensureWaiting }: Run, item: ImportItem): Promise<Named | undefined> {
   const body = issueBody(item, host.limits.body)
-  const question = item.waiting === undefined ? undefined : questionComment(item.waiting, host.limits.body)
+  const question = item.waiting === undefined ? undefined : questionComment(item.waiting, context(host), host.limits.body)
   checkLength(host, body)
   if (dryRun) return undefined
   // The issue arrives already labelled, so that it never looks ready to work on.
-  if (question !== undefined) await host.ensureLabel(WAITING_LABEL)
+  if (question !== undefined) await ensureWaiting()
   const issue = await host.createIssue({
-    title: issueTitle(item.title, host.limits.title),
+    title: cutTitle(item.title, host.limits.title),
     body,
     ...(question !== undefined ? { labels: [WAITING_LABEL.name] } : {}),
   })
@@ -233,25 +250,39 @@ async function findTarget(host: HostService, into: string): Promise<HostIssue> {
   return issue
 }
 
-/** Adds the line to the issue it names. `planned` holds the bodies a dry run would have written. */
-async function attach(host: HostService, item: ImportItem, planned: Map<number, string>, dryRun: boolean): Promise<Named> {
-  const issue = await findTarget(host, item.into!)
-  const { number } = issue
-  const marker = originMarker(item.origin)
-  const current = planned.get(number) ?? issue.body
+/** The body with the marker on top; `current` itself when it already counts. */
+function withMarker(host: HostService, number: number, current: string, origin: string): string {
+  if (readMarkers(current).origins.some(o => sameOrigin(o, origin))) return current
+  const marker = originMarker(origin)
   const body = current ? `${marker}\n${current}` : marker
   if (body.length > host.limits.body) throw new Invalid(`into: #${number} has no room for another origin`)
-  const comment = intoComment(item, host.limits)
+  return body
+}
+
+/** Read and written in one go: the body may have changed since the checks, and an edit is not to be lost. */
+async function addMarker(host: HostService, number: number, origin: string): Promise<void> {
+  const issue = await findTarget(host, String(number))
+  const body = withMarker(host, number, issue.body, origin)
+  if (body !== issue.body) await host.updateBody(number, body)
+}
+
+/** Adds the line to the issue it names. */
+async function attach({ host, dryRun, planned }: Run, item: ImportItem): Promise<Named> {
+  // Everything is checked before the first write.
+  const issue = await findTarget(host, item.into!)
+  const { number } = issue
+  const body = withMarker(host, number, planned.get(number) ?? issue.body, item.origin)
+  const comment = intoComment(item, context(host), host.limits)
   checkLength(host, comment)
   // A trusted comment opening with this origin is from a run that stopped before the body got its marker.
   const added = (await host.listComments(number)).some(
     c => c.trusted && readMarkers(c.body).origins.some(origin => sameOrigin(origin, item.origin)),
   )
   if (dryRun) planned.set(number, body)
-  else if (added) await host.updateBody(number, body)
+  else if (added) await addMarker(host, number, item.origin)
   else {
     await host.addComment(number, comment)
-    await afterWrite(`The comment was added to #${number}, but its origin was not added to the body.`, host.updateBody(number, body))
+    await afterWrite(`The comment was added to #${number}, but its origin was not added to the body.`, addMarker(host, number, item.origin))
   }
   return named(issue)
 }
@@ -276,7 +307,16 @@ export async function runImport(deps: Deps, options: ImportOptions, input: strin
 
   const results: ImportResult[] = []
   const ignored = new Set<string>()
-  const planned = new Map<number, string>()
+  let labelled = false
+  const run: Run = {
+    host,
+    dryRun: options.dryRun,
+    planned: new Map(),
+    ensureWaiting: async () => {
+      if (!labelled) await host.ensureLabel(WAITING_LABEL)
+      labelled = true
+    },
+  }
   let stoppedAt: number | undefined
 
   for (const parsed of lines) {
@@ -301,17 +341,15 @@ export async function runImport(deps: Deps, options: ImportOptions, input: strin
       continue
     }
     try {
-      const issue = item.into
-        ? await attach(host, item, planned, options.dryRun)
-        : await create(host, item, options.dryRun)
+      const issue = item.into ? await attach(run, item) : await create(run, item)
       claims.set(key, { issue })
       results.push({ line, outcome: item.into ? 'attached' : 'created', ...issue, origin })
     } catch (e) {
       if (e instanceof Invalid) results.push({ line, outcome: 'invalid', reason: e.message })
-      else if (e instanceof HostError) {
+      else if (e instanceof RanniError) {
         claims.set(key, { failedLine: line })
         failed(e.message)
-        if (STOPS.has(e.kind)) stoppedAt = line
+        if (e instanceof HostError && STOPS.has(e.kind)) stoppedAt = line
       } else throw e
     }
   }

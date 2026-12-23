@@ -198,3 +198,42 @@ export function branchIssue(branch: string): number | undefined {
   const number = Number(/(?:^|\/)issue\/(\d+)(?:-[^/]*)?$/.exec(branch)?.[1])
   return Number.isSafeInteger(number) && number > 0 ? number : undefined
 }
+
+/** A web address. It stops where Markdown's own syntax may take over. */
+const WEB_ADDRESS = /(?:https?:\/\/|\bwww\.)[^\s<>()[\]`'"]+/gi
+/** What a host or Ranni reads as a reference or a mention, up to where a space breaks it. */
+const REFERENCE = /#(?=\d)|@(?=\w)|\bGH-(?=\d)/gi
+const TRAILING = '.,;:!?*_~'
+
+const unseen = (text: string, pattern: RegExp) => text.replace(pattern, '$&\u200b')
+
+/** An issue or pull request of the host: its issue address, or any address of a repository that ends in a number. */
+function onHost(address: string, ctx: RefContext): boolean {
+  const host = ctx.repo.host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const numbered = `^(?:https?://(?:www\\.)?|www\\.)${host}/(?:[^/?#]+/){3,}\\d+(?:/[a-z]+)?/?(?:[?#]|$)`
+  return new RegExp(ctx.issueUrl.source, 'i').test(address) || new RegExp(numbered, 'i').test(address)
+}
+
+/** A web address as it is, unless it leads to an issue or pull request of the host or holds a reference. */
+function inertAddress(address: string, ctx: RefContext): string {
+  if (onHost(address, ctx)) return address.replace(/:(?=\/\/)|^www(?=\.)/i, '$&\u200b')
+  return mentionedRefs(address, ctx).length ? unseen(address, REFERENCE) : address
+}
+
+/**
+ * Text by others, for a place a host reads: references and mentions are broken with an invisible space, and
+ * ordinary web addresses stay whole. `markup` rewrites what is not an address. Pure.
+ */
+export function unlinked(text: string, ctx: RefContext, markup: (plain: string) => string = plain => plain): string {
+  const plain = (part: string) => unseen(markup(part), REFERENCE)
+  let out = ''
+  let from = 0
+  for (const match of text.matchAll(WEB_ADDRESS)) {
+    let end = match[0].length
+    // Punctuation that ends a sentence or emphasis is not part of the address.
+    while (end > 0 && TRAILING.includes(match[0][end - 1]!)) end--
+    out += plain(text.slice(from, match.index)) + inertAddress(match[0].slice(0, end), ctx)
+    from = match.index + end
+  }
+  return out + plain(text.slice(from))
+}

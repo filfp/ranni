@@ -5,7 +5,7 @@ import { main } from '../src/cli'
 import { HostError } from '../src/host/types'
 import { INPUT_WAIT_MS, readInput } from '../src/input'
 import { NOTE_MARKER, questionOf, WAITING_MARKER } from '../src/markers'
-import { WAITING_LABEL } from '../src/item'
+import { waitItem, WAITING_LABEL } from '../src/item'
 import { fakeHost } from './fake-host'
 import { fakeRunner } from './fakes'
 
@@ -26,6 +26,11 @@ const comments = async (host: Host) => (await host.listComments(12)).map(c => c.
 const failing = (method: string) => ({ failOn: (m: string) => (m === method ? new HostError('network', 'No network.') : undefined) })
 
 describe('wait', () => {
+  test('a failure after the question keeps its kind', async () => {
+    const host = fakeHost({ issues: [{ number: 12 }], failOn: m => (m === 'addLabel' ? new HostError('rate-limit', 'Slow down.') : undefined) })
+    await expect(waitItem(host, 12, 'Q?', 'D')).rejects.toMatchObject({ kind: 'rate-limit' })
+  })
+
   test('posts marker, question and details, then adds the label', async () => {
     const host = open()
     const r = await ranni(host, ['wait', '#12', 'Question?'], 'Details\n\n')
