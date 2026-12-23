@@ -53,7 +53,7 @@ Every open issue of the root repository is a work item; there is no opt-in label
 
 **Markers** are HTML comments: `<!-- ranni:origin <uri> -->`, `<!-- ranni:waiting -->`, `<!-- ranni:note -->`, `<!-- ranni:reconcile -->`. They count only in the unbroken run of marker lines that opens the text, so quoted text cannot forge one. In a URI, `<` and `>` are written `%3C` and `%3E`, and compared in that form.
 
-**Trusted** means the author has write standing in the repository (GitHub: `OWNER`, `MEMBER`, `COLLABORATOR`) or is the current user. Status reports it per item, so an agent knows which issues came from outside.
+**Trusted** means the author belongs to the repository's team, as the host reports it (GitHub: `OWNER`, `MEMBER`, `COLLABORATOR`; this does not prove write access), or is the current user. Status reports it per item, so an agent knows which issues came from outside.
 
 ### References
 
@@ -642,6 +642,7 @@ export function checkPullRequest(pr: HostPullRequest & { labels: string[] }, iss
 - [ ] **Step 1: Write the failing tests:**
   - A new item's body is exactly `<!-- ranni:origin URI -->\n\n## Intent\n\n## Origin\n\n` plus the fenced text; with `waiting`, `host.writes` holds `ensureLabel`, then `createIssue` with `labels: ['waiting']`, then the marked comment.
   - When that comment fails, the line is `failed`, its reason names the created issue, and the issue keeps the label.
+  - A source text that itself starts with a fake origin marker adds no origin to the issue: a line that is no marker always separates Ranni's markers from it.
   - An origin on a trusted open issue is `skipped`; the same marker on an untrusted issue, or lower in a body, is not a match.
   - A 70,000-character text gives a body within 65,536 whose fence is closed and which ends with `Cut at the host's size limit. The full text is at the origin.`; a 300-character title is cut to 256 with `…`.
   - `into` adds a comment `<!-- ranni:note -->\n<!-- ranni:origin URI -->\n\nAlso from: <title>\n\n` plus the fenced text, then puts the marker at the top of the body, in that order. On a `waiting` issue, the comment is not an answer: `readMarkers(comment).byRanni` is true. A closed or unknown target is `invalid`. So is one with an untrusted author, with the reason `into: #12 was opened from outside; import the line as its own item`; and one whose body plus the marker would exceed `limits.body`, with `into: #12 has no room for another origin`. None of them writes.
@@ -721,7 +722,7 @@ export async function runReconcile(deps: Deps, o: { dryRun: boolean }): Promise<
 
 | Job | Runs on | Permissions | Command |
 |---|---|---|---|
-| `reconcile` | `push` to the default branch, `schedule: '17 6 * * *'`, `workflow_dispatch`, and `issue_comment: created` when the issue carries `waiting` | `contents: read`, `issues: write`, `pull-requests: read` | `ranni reconcile` |
+| `reconcile` | `push` to the default branch, `schedule: '17 6 * * *'`, `workflow_dispatch`, and `issue_comment: created` when the issue carries `waiting` | `contents: read`, `issues: write`, `pull-requests: read`, `checks: read`, `statuses: read` | `ranni reconcile` |
 | `check` | `pull_request`: `opened`, `edited`, `reopened`, `synchronize`, `labeled`, `unlabeled` | `contents: read`, `issues: read`, `pull-requests: read` | `ranni check --pr "$PR"`, with `PR` in `env` |
 
   `reconcile` has `concurrency: ranni-reconcile`. Both use `actions/checkout` and `oven-sh/setup-bun` pinned to full commit SHAs, then `bunx ranni-cli@<version>` with `GITHUB_TOKEN: ${{ github.token }}`. Both check out the default branch, never the pull request's code, so a pull request cannot change what checks it. No text from a comment, title or branch enters a `run` line. Take the checkout SHA from `.github/workflows/test.yml`, and setup-bun's from `gh api repos/oven-sh/setup-bun/commits/v2 --jq .sha`.
