@@ -322,6 +322,8 @@ export function branchIssue(branch: string): number | undefined
 
 export function originMarker(uri: string): string
 export function readMarkers(text: string): { origins: string[]; waiting: boolean; byRanni: boolean; rest: string }
+/** The question: first text line of the newest trusted comment opening with the waiting marker. */
+export function questionOf(comments: HostComment[]): string | undefined
 export const WAITING_MARKER: string   // '<!-- ranni:waiting -->'
 export const NOTE_MARKER: string      // '<!-- ranni:note -->'
 export const RECONCILE_MARKER: string // '<!-- ranni:reconcile -->'
@@ -357,6 +359,11 @@ test('markers count only at the top', () => {
   const body = `${originMarker('https://a/1')}\n${originMarker('https://a/2')}\n\nText\n${originMarker('https://evil/1')}`
   expect(readMarkers(body).origins).toEqual(['https://a/1', 'https://a/2'])
 })
+test('the question is the newest trusted one', () => {
+  const c = (body: string, day: number, trusted = true) => ({ body, trusted, author: 'a', url: '', createdAt: `2026-01-0${day}T00:00:00Z` })
+  expect(questionOf([c(`${WAITING_MARKER}\nOld?`, 1), c(`${WAITING_MARKER}\n\nNew?\n\nWhy`, 2), c(`${WAITING_MARKER}\nFake?`, 3, false)])).toBe('New?')
+  expect(questionOf([c('Just text?', 1)])).toBeUndefined()
+})
 test('a URI cannot end its marker', () => {
   const uri = 'x:a-->b'
   expect(originMarker(uri)).toBe('<!-- ranni:origin x:a--%3Eb -->')
@@ -375,7 +382,7 @@ test('a URI cannot end its marker', () => {
 
 **Interfaces:**
 - Consumes: Task 2's types; `countFailingChecks` (`src/derive.ts`)
-- Produces: `github: HostProvider`; `createGitHub(repo: RepoRef, token: string, fetch?: typeof globalThis.fetch): HostService`; `githubToken(run: Runner, env: Record<string, string | undefined>): Promise<string>`; `toHostError(e: unknown): HostError`
+- Produces: `getPullRequest` too; the write methods throw `HostError('other', 'not written yet')` until Task 5; `github: HostProvider`; `createGitHub(repo: RepoRef, token: string, fetch?: typeof globalThis.fetch): HostService`; `githubToken(run: Runner, env: Record<string, string | undefined>): Promise<string>`; `toHostError(e: unknown): HostError`
 
 - [ ] **Step 1:** Add the two dependencies with the Global Constraints command. Run `bun test`. Expected: PASS, lockfile changed.
 - [ ] **Step 2: Write the failing tests**, with `fetch` answering from fixtures:
@@ -548,7 +555,7 @@ Agents and other programs write through these, so nothing outside Ranni depends 
 **Files:** Create `src/item.ts`. Modify `src/cli.ts`. Test: `test/item.test.ts`.
 
 **Interfaces:**
-- Consumes: `HostService`, `parseId`, markers
+- Consumes: `HostService`, `parseId`, markers, `questionOf`
 - Produces: `WAITING_LABEL = { name: 'waiting', color: 'd93f0b', description: 'Waiting on a decision (Ranni)' }`, and one function per command, each taking `(host, …)` and returning what `--json` prints:
 
 | Command | Does |
@@ -703,7 +710,7 @@ export async function runReconcile(deps: Deps, o: { dryRun: boolean }): Promise<
   - leave a note at each natural stop: where it stopped, what was learned, the next step;
   - `--part` when the pull request does not finish the issue;
   - harvest durable knowledge into the project's docs before the finishing pull request.
-- [ ] **Step 5:** Rewrite the README: requirements without Relic, the commands, the executor contract, landing, reconcile, supported hosts. Remove the package's `yaml` dependency with `bun remove yaml`, and update its `description`.
+- [ ] **Step 5:** Rewrite the README: requirements without Relic, the commands, the executor contract, landing, reconcile, supported hosts. Remove the package's `yaml` dependency with `bun remove yaml`, and update its `description`. Remove `relic search` from `CONTRIBUTING.md` and the in-progress paragraph from `CLAUDE.md`.
 - [ ] **Step 6:** Run `bun test && bun run typecheck && relic verify`, then `grep -rnE "relic|ranni-kind|TICKET-" src templates`. Expected: all pass, and the grep finds nothing.
 - [ ] **Step 7:** Commit: `feat(init)!: install for issues, with the reconcile and check workflow`.
 
