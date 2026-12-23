@@ -54,6 +54,8 @@
     <ul>
       <li><code>--json</code> gives the same as one JSON document for agents (<code>formatVersion</code> 2). The exit status is 1 when any line was invalid or failed.</li>
       <li>An invalid line is reported and passed over; the valid lines are still imported, so one bad item cannot stop a scheduled pipe for good.</li>
+      <li>An <code>origin</code> holding a control character or half of a surrogate pair is invalid, because the host could change it and the marker would never match again.</li>
+      <li>Text by strangers that stands outside a fence (the question, and the title in <code>Also from:</code>) is kept inert: import breaks references, mentions, tags, images and addresses of the host's issues and pull requests with an invisible character. Ordinary web addresses stay clickable.</li>
       <li>Writes go one at a time. A rate limit, a refused token or a lost network stops the run: what was created is reported, and the rest say <code>failed</code>. Any other host error fails only its line.</li>
       <li>Running the same input again after a stopped run skips what was created and creates the rest.</li>
     </ul>
