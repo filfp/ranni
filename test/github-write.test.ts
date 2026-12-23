@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { createGitHub } from '../src/host/github'
-import { HostError } from '../src/host/types'
+import { runImport } from '../src/import'
+import { HostError, type HostService } from '../src/host/types'
+import { fakeRunner } from './fakes'
 import { hostContract } from './host-contract'
 
 const REPO = { host: 'github.com', owner: 'o', name: 'r' }
@@ -295,5 +297,111 @@ describe('a failed write', () => {
   test('a 422 without a list of errors keeps its message', async () => {
     const { host } = hostAnswering(() => problem(422, 'Body is too long'))
     expect((await failure(host.updateBody(7, 'B'))).message).toBe('GitHub failed: Body is too long')
+  })
+})
+
+const MOVED = 'The repository has moved. Update the origin remote, then run it again.'
+
+/**
+ * GitHub after a rename: a write is answered with a redirect. Followed, as `fetch` does unless told not to,
+ * it ends in a 200 that says nothing was wrong.
+ */
+const redirect = (status: number, init?: { redirect?: string }) =>
+  init?.redirect === 'manual'
+    ? new Response(JSON.stringify({ message: 'Moved Permanently' }), {
+        status, headers: { 'content-type': 'application/json', location: 'https://api.github.com/repositories/1' },
+      })
+    : json(ISSUE)
+
+const WRITES: [string, (host: HostService) => Promise<unknown>][] = [
+  ['createIssue', h => h.createIssue({ title: 'T', body: 'B' })],
+  ['updateBody', h => h.updateBody(7, 'B')],
+  ['addComment', h => h.addComment(7, 'Hi')],
+  ['ensureLabel', h => h.ensureLabel({ name: 'waiting', color: 'ededed', description: 'A question' })],
+  ['addLabel', h => h.addLabel(7, 'waiting')],
+  ['removeLabel', h => h.removeLabel(7, 'waiting')],
+  ['closeIssue', h => h.closeIssue(7, 'completed')],
+  ['createPullRequest', h => h.createPullRequest({ title: 'P', body: '', head: 'x', base: 'main', draft: false })],
+  ['updatePullRequestBody', h => h.updatePullRequestBody(8, 'B')],
+]
+
+describe('a moved repository', () => {
+  describe.each([301, 302, 307, 308])('answering %d', status => {
+    test.each(WRITES)('%s follows no redirect and fails', async (_, write) => {
+      let requests = 0
+      const fetch = (async (_url: unknown, init?: { redirect?: string }) => {
+        requests++
+        return redirect(status, init)
+      }) as unknown as typeof globalThis.fetch
+      await expect(write(createGitHub(REPO, TOKEN, fetch))).rejects.toMatchObject({ kind: 'moved', message: MOVED })
+      expect(requests).toBe(1)
+    })
+  })
+
+  test('a read may follow a redirect', async () => {
+    const asked: (string | undefined)[] = []
+    const fetch = (async (_url: unknown, init?: { redirect?: string }) => {
+      asked.push(init?.redirect)
+      return json({ data: { repository: { defaultBranchRef: { name: 'main' }, hasIssuesEnabled: true } } })
+    }) as unknown as typeof globalThis.fetch
+    await createGitHub(REPO, TOKEN, fetch).readRepository()
+    expect(asked).toEqual([undefined])
+  })
+
+  test('an import with into writes nothing, and its line fails', async () => {
+    const stored = statefulFetch()
+    let moved = false
+    const writes: string[] = []
+    const fetch = (async (url: unknown, init?: { method?: string; body?: unknown; redirect?: string }) => {
+      if (String(url).endsWith('/graphql')) {
+        if (String(init?.body).includes('hasIssuesEnabled')) {
+          return json({ data: { repository: { defaultBranchRef: { name: 'main' }, hasIssuesEnabled: true } } })
+        }
+      } else if (moved) {
+        writes.push(`${init!.method} ${new URL(String(url)).pathname}`)
+        return redirect(301, init)
+      }
+      return stored(url as string, init as RequestInit)
+    }) as unknown as typeof globalThis.fetch
+    const host = createGitHub(REPO, TOKEN, fetch)
+    const { number } = await host.createIssue({ title: 'T', body: 'As it was' })
+    moved = true
+    const line = (n: number) => JSON.stringify({ origin: `https://example.com/i/${n}`, title: 'More', into: `#${number}` })
+    const deps = { run: fakeRunner({}), connect: async () => host, now: new Date(), cwd: '/proj' }
+    const model = await runImport(deps, { dryRun: false }, `${line(1)}\n${line(2)}`)
+    expect(model.results).toMatchObject([
+      { line: 1, outcome: 'failed', reason: MOVED },
+      { line: 2, outcome: 'failed', reason: 'not tried: the run stopped at line 1' },
+    ])
+    expect(writes).toEqual([`POST /repos/o/r/issues/${number}/comments`])
+    expect((await host.getIssues([number])).get(number)!.body).toBe('As it was')
+    expect(await host.listComments(number)).toEqual([])
+  })
+})
+
+describe('a write that creates', () => {
+  test.each(WRITES.filter(([name]) => ['createIssue', 'addComment', 'createPullRequest'].includes(name)))(
+    '%s takes only 201 for done', async (_, write) => {
+      const { host } = hostAnswering(() => json(ISSUE, 200))
+      await expect(write(host)).rejects.toMatchObject({ kind: 'other', message: 'GitHub answered 200 where 201 was expected.' })
+    })
+})
+
+describe('errors that are not a list', () => {
+  const LABEL = { name: 'waiting', color: 'ededed', description: 'A question' }
+
+  test.each([
+    ['text', 'name is taken', 'GitHub failed: Validation Failed: name is taken'],
+    ['one object', { resource: 'Label', code: 'invalid', field: 'color' }, 'GitHub failed: Validation Failed: Label color invalid'],
+    ['null', null, 'GitHub failed: Validation Failed'],
+    ['a list holding null', [null, 'x'], 'GitHub failed: Validation Failed: x'],
+  ])('%s', async (_, errors, message) => {
+    const { host } = hostAnswering(() => json({ message: 'Validation Failed', errors }, 422))
+    await expect(host.ensureLabel(LABEL)).rejects.toMatchObject({ kind: 'other', message })
+  })
+
+  test('one object saying the label exists is enough', async () => {
+    const { host } = hostAnswering(() => json({ message: 'Validation Failed', errors: { code: 'already_exists' } }, 422))
+    await expect(host.ensureLabel(LABEL)).resolves.toBeUndefined()
   })
 })

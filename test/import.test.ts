@@ -530,7 +530,7 @@ describe('into', () => {
 describe('a failing host', () => {
   const five = jsonl(...[1, 2, 3, 4, 5].map(n => ({ origin: url(n) })), { origin: 'nope' })
 
-  test.each(['rate-limit', 'auth', 'network'] as const)('%s stops the run; the same input again creates the rest', async kind => {
+  test.each(['rate-limit', 'auth', 'network', 'moved'] as const)('%s stops the run; the same input again creates the rest', async kind => {
     const host = fakeHost({ failOn: failOn('createIssue', 3, kind) })
     const m = await run(host, five)
     expect(m.results.map(r => r.outcome)).toEqual(['created', 'created', 'failed', 'failed', 'failed', 'invalid'])

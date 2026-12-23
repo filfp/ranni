@@ -59,12 +59,17 @@ export interface HostService {
 export interface HostProvider {
   id: string
   matches(host: string): boolean
+  /** Other names a remote may give one of this provider's hosts, and the host each stands for. */
+  aliases?: Readonly<Record<string, string>>
   connect(repo: RepoRef, deps: { run: Runner; env: Record<string, string | undefined> }): Promise<HostService>
   /** The file that runs reconcile and check on this host, when it has one. */
   workflow?(o: { defaultBranch: string; version: string }): { path: string; text: string }
 }
 
-export type HostErrorKind = 'no-remote' | 'unsupported' | 'auth' | 'forbidden' | 'not-found' | 'rate-limit' | 'network' | 'other'
+export type HostErrorKind = 'no-remote' | 'unsupported' | 'auth' | 'forbidden' | 'not-found' | 'rate-limit' | 'network' | 'moved' | 'other'
+
+/** The kinds after which the next call would fail too, so a run stops. */
+export const STOPPING_KINDS: ReadonlySet<HostErrorKind> = new Set(['rate-limit', 'auth', 'network', 'moved'])
 export class HostError extends RanniError {
   constructor(readonly kind: HostErrorKind, message: string) {
     super(message)

@@ -1,5 +1,5 @@
 import { RanniError } from './errors'
-import { HostError, type HostIssue, type HostService, type RepoRef } from './host/types'
+import { HostError, STOPPING_KINDS, type HostIssue, type HostService, type RepoRef } from './host/types'
 import { afterWrite, WAITING_LABEL } from './item'
 import { NOTE_MARKER, originMarker, readMarkers, sameOrigin, WAITING_MARKER } from './markers'
 import { inertMarkdown, INVISIBLE } from './refs'
@@ -186,9 +186,6 @@ export interface ImportModel {
   ignoredFields: string[]
 }
 
-/** Errors after which no later line can do better. */
-const STOPS = new Set<HostError['kind']>(['rate-limit', 'auth', 'network'])
-
 /** A line that breaks the contract. After a write it is reported as `failed`, like any other error. */
 class Invalid extends RanniError {}
 
@@ -342,7 +339,7 @@ export async function runImport(deps: Deps, options: ImportOptions, input: strin
       else if (e instanceof RanniError) {
         claims.set(key, { failedLine: line })
         failed(e.message)
-        if (e instanceof HostError && STOPS.has(e.kind)) stoppedAt = line
+        if (e instanceof HostError && STOPPING_KINDS.has(e.kind)) stoppedAt = line
       } else throw e
     }
   }

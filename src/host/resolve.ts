@@ -43,7 +43,7 @@ async function sshHostname(run: Runner, alias: string): Promise<string> {
 }
 
 /** The repository of the `origin` remote. */
-export async function resolveRepo(run: Runner, cwd: string): Promise<RepoRef> {
+export async function resolveRepo(run: Runner, cwd: string, providers: HostProvider[] = PROVIDERS): Promise<RepoRef> {
   const res = await run('git', ['remote', 'get-url', 'origin'], { cwd })
   if (res.code !== 0) {
     const reason = res.missing
@@ -65,14 +65,15 @@ export async function resolveRepo(run: Runner, cwd: string): Promise<RepoRef> {
     // Any name can be an alias, a dotted one too, and aliases are case-sensitive.
     host = (await sshHostname(run, host)).toLowerCase()
   }
-  return { ...repo, host: host === 'ssh.github.com' ? 'github.com' : host }
+  const aliased = providers.find(p => p.aliases && Object.hasOwn(p.aliases, host))
+  return { ...repo, host: aliased ? aliased.aliases![host]! : host }
 }
 
 export type Connect = (cwd: string) => Promise<HostService>
 
 export function connector(run: Runner, env: Record<string, string | undefined>, providers: HostProvider[] = PROVIDERS): Connect {
   return async cwd => {
-    const repo = await resolveRepo(run, cwd)
+    const repo = await resolveRepo(run, cwd, providers)
     return providerFor(repo.host, providers).connect(repo, { run, env })
   }
 }

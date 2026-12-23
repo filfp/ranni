@@ -122,3 +122,15 @@ describe('connector', () => {
     expect(seen).toEqual([{ repo: { host: 'example.test', owner: 'o', name: 'r' }, env: { A: '1' } }])
   })
 })
+
+test("a provider's alias is read as the host it stands for, with no other name built in", async () => {
+  const provider: HostProvider = {
+    id: 'fake', matches: host => host === 'example.test', aliases: { 'ssh.example.test': 'example.test' },
+    connect: async () => ({}) as HostService,
+  }
+  const run = fakeRunner(origin('ssh://git@ssh.example.test/o/r.git'))
+  expect((await resolveRepo(run, '/x', [provider])).host).toBe('example.test')
+  expect((await resolveRepo(fakeRunner(origin('ssh://git@ssh.github.com/o/r')), '/x', [provider])).host).toBe('ssh.github.com')
+  expect((await resolveRepo(fakeRunner(origin('https://constructor/o/r')), '/x')).host).toBe('constructor')
+  expect((await connector(run, {}, [provider])('/x'))).toEqual({} as HostService)
+})

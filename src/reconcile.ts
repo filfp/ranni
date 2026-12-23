@@ -5,7 +5,7 @@
 import { RanniError } from './errors'
 import { sameRepository, tiedIssues, type Tie } from './evidence'
 import { readSubmodules, repoToplevel } from './git'
-import { HostError, type HostComment, type HostIssue, type HostPullRequest, type RepoRef } from './host/types'
+import { HostError, STOPPING_KINDS, type HostComment, type HostIssue, type HostPullRequest, type RepoRef } from './host/types'
 import { afterWrite } from './item'
 import { readLandings, type Landing } from './landing'
 import { readMarkers, RECONCILE_MARKER } from './markers'
@@ -16,8 +16,6 @@ import { MAX_NUMBER, readIssueRepository, slug, waitingLabel, type Deps } from '
 const PR_LIMIT = 2000
 /** The author of a pull request chooses how many issues it names, and each costs a read. */
 const MAX_NAMED = 50
-/** After one of these, the next call would fail too. */
-const STOPPING: HostError['kind'][] = ['rate-limit', 'auth', 'network']
 
 export type WarningCode = 'reopened' | 'open-pr' | 'partial' | 'no-keyword' | 'edited-after-merge' | 'doubt'
   | 'waiting' | 'closed-unmerged' | 'closed-with-open-pr'
@@ -231,7 +229,7 @@ export async function runReconcile(deps: Deps, o: { dryRun: boolean }): Promise<
       return { value: await call() }
     } catch (e) {
       if (!(e instanceof RanniError)) throw e
-      if (e instanceof HostError && STOPPING.includes(e.kind)) stopped = e.message
+      if (e instanceof HostError && STOPPING_KINDS.has(e.kind)) stopped = e.message
       return { failure: e.message }
     }
   }

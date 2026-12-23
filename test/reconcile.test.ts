@@ -253,7 +253,7 @@ describe('runReconcile', () => {
     expect(methods(host)).toEqual(['closeIssue', 'closeIssue', 'addComment'])
   })
 
-  test.each(['rate-limit', 'auth', 'network'] as const)('%s on a write stops the run; warnings are still reported', async kind => {
+  test.each(['rate-limit', 'auth', 'network', 'moved'] as const)('%s on a write stops the run; warnings are still reported', async kind => {
     const host = two(m => (m === 'closeIssue' ? new HostError(kind, 'Stop.') : undefined))
     const m = await reconcile(host)
     expect(methods(host)).toEqual(['closeIssue'])

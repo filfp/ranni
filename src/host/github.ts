@@ -31,6 +31,10 @@ import {
 
 const Client = Octokit.plugin(paginateGraphQL)
 
+const MOVED = 'The repository has moved. Update the origin remote, then run it again.'
+
+const isRedirect = (status: number) => status >= 300 && status < 400
+
 /** How many aliased lookups one query carries. */
 const BATCH = 50
 /** Looking an object up is cheaper than comparing it. */
@@ -75,6 +79,7 @@ function hostError(kind: HostError['kind'], message?: unknown): HostError {
     'not-found': `GitHub did not find it: ${detail(message)}`,
     'rate-limit': "GitHub's rate limit is reached. Try again later.",
     network: 'No network to reach GitHub.',
+    moved: MOVED,
     other: `GitHub failed: ${detail(message)}`,
   }
   return new HostError(kind, text[kind])
@@ -84,9 +89,12 @@ interface ValidationError { resource?: string; field?: string; code?: string; me
 /** The body of a refused request. */
 interface Problem { message?: string; errors?: (ValidationError | string)[] }
 
+/** `errors` is a list, whatever GitHub sent: one entry alone, or nothing. */
 const problem = (e: unknown): Problem => {
   const data = (e as OctokitFailure | undefined)?.response?.data
-  return typeof data === 'object' && data !== null ? (data as Problem) : {}
+  if (typeof data !== 'object' || data === null) return {}
+  const { message, errors } = data as { message?: string; errors?: unknown }
+  return { message, errors: [errors].flat().filter(x => typeof x === 'string' || (typeof x === 'object' && x !== null)) as Problem['errors'] }
 }
 
 /** Whether GitHub refused the request with this status. */
@@ -95,7 +103,7 @@ const refused = (e: unknown, status: number) => (e as OctokitFailure | undefined
 /** What GitHub's validation said, on one line. */
 function validationMessage({ message, errors }: Problem): string | undefined {
   if (!message) return undefined
-  const each = (Array.isArray(errors) ? errors : []).map(x =>
+  const each = (errors ?? []).map(x =>
     typeof x === 'string' ? x : (x.message ?? [x.resource, x.field, x.code].filter(Boolean).join(' ')),
   )
   return [message, each.join('; ')].filter(Boolean).join(': ').replace(/\s+/g, ' ')
@@ -120,6 +128,8 @@ export function toHostError(e: unknown): HostError {
   const { status } = failure
   // Octokit reports a fetch that failed as status 500 with no response.
   if (!failure.response) return hostError('network')
+  // 304 is the one redirect Octokit throws itself.
+  if (status !== undefined && isRedirect(status)) return hostError('moved')
   if (status === 401) return hostError('auth')
   const secondary = /secondary rate limit/i.test(failure.message ?? '')
   if (status === 429 || (status === 403 && (limited || secondary))) return hostError('rate-limit')
@@ -241,6 +251,25 @@ export function createGitHub(repo: RepoRef, token: string, fetch?: typeof global
     }
   }
 
+  /**
+   * Sends a write, following no redirect: GitHub may answer one on a renamed repository, and `fetch` turns a
+   * redirected POST into a GET, whose 200 would pass for the write.
+   */
+  const write = (async (route: string, parameters: Record<string, unknown>) => {
+    const answer = await octokit.request(route, { ...parameters, request: { redirect: 'manual' } })
+    const status = answer.status as number
+    if (isRedirect(status)) throw hostError('moved')
+    return answer
+  }) as typeof octokit.request
+
+  /** A write that creates something: only 201 says it was made. */
+  const create = (async (route: string, parameters: Record<string, unknown>) => {
+    const answer = await write(route, parameters)
+    const status = answer.status as number
+    if (status !== 201) throw new HostError('other', `GitHub answered ${status} where 201 was expected.`)
+    return answer
+  }) as typeof octokit.request
+
   async function doneSince(limit: number, since?: string) {
     const floor = since ? Date.parse(since) : -Infinity
     const found: PullRequestNode[] = []
@@ -356,18 +385,18 @@ export function createGitHub(repo: RepoRef, token: string, fetch?: typeof global
     // No write is tried twice: one that failed may still have been made.
     createIssue: ({ title, body, labels }) =>
       guarded(async () => {
-        const { data } = await octokit.request('POST /repos/{owner}/{repo}/issues', { ...path, title, body, labels })
+        const { data } = await create('POST /repos/{owner}/{repo}/issues', { ...path, title, body, labels })
         return writtenIssue(data)
       }),
 
     updateBody: (issue, body) =>
       guarded(async () => {
-        await octokit.request('PATCH /repos/{owner}/{repo}/issues/{issue_number}', { ...path, issue_number: issue, body })
+        await write('PATCH /repos/{owner}/{repo}/issues/{issue_number}', { ...path, issue_number: issue, body })
       }),
 
     addComment: (issue, body) =>
       guarded(async () => {
-        const { data } = await octokit.request('POST /repos/{owner}/{repo}/issues/{issue_number}/comments', {
+        const { data } = await create('POST /repos/{owner}/{repo}/issues/{issue_number}/comments', {
           ...path, issue_number: issue, body,
         })
         return writtenComment(data)
@@ -376,7 +405,7 @@ export function createGitHub(repo: RepoRef, token: string, fetch?: typeof global
     ensureLabel: ({ name, color, description }) =>
       guarded(async () => {
         try {
-          await octokit.request('POST /repos/{owner}/{repo}/labels', { ...path, name, color, description })
+          await write('POST /repos/{owner}/{repo}/labels', { ...path, name, color, description })
         } catch (e) {
           const exists = problem(e).errors?.some(x => typeof x !== 'string' && x.code === 'already_exists')
           if (!(refused(e, 422) && exists)) throw e
@@ -385,7 +414,7 @@ export function createGitHub(repo: RepoRef, token: string, fetch?: typeof global
 
     addLabel: (issue, name) =>
       guarded(async () => {
-        await octokit.request('POST /repos/{owner}/{repo}/issues/{issue_number}/labels', {
+        await write('POST /repos/{owner}/{repo}/issues/{issue_number}/labels', {
           ...path, issue_number: issue, labels: [name],
         })
       }),
@@ -393,7 +422,7 @@ export function createGitHub(repo: RepoRef, token: string, fetch?: typeof global
     removeLabel: (issue, name) =>
       guarded(async () => {
         try {
-          await octokit.request('DELETE /repos/{owner}/{repo}/issues/{issue_number}/labels/{name}', {
+          await write('DELETE /repos/{owner}/{repo}/issues/{issue_number}/labels/{name}', {
             ...path, issue_number: issue, name,
           })
         } catch (e) {
@@ -404,7 +433,7 @@ export function createGitHub(repo: RepoRef, token: string, fetch?: typeof global
 
     closeIssue: (issue, reason) =>
       guarded(async () => {
-        await octokit.request('PATCH /repos/{owner}/{repo}/issues/{issue_number}', {
+        await write('PATCH /repos/{owner}/{repo}/issues/{issue_number}', {
           ...path, issue_number: issue, state: 'closed',
           state_reason: reason === 'completed' ? 'completed' : 'not_planned',
         })
@@ -412,7 +441,7 @@ export function createGitHub(repo: RepoRef, token: string, fetch?: typeof global
 
     createPullRequest: ({ title, body, head, base, draft }) =>
       guarded(async () => {
-        const { data } = await octokit.request('POST /repos/{owner}/{repo}/pulls', {
+        const { data } = await create('POST /repos/{owner}/{repo}/pulls', {
           ...path, title, body, head, base, draft,
         })
         return openedPullRequest(data)
@@ -420,7 +449,7 @@ export function createGitHub(repo: RepoRef, token: string, fetch?: typeof global
 
     updatePullRequestBody: (n, body) =>
       guarded(async () => {
-        await octokit.request('PATCH /repos/{owner}/{repo}/pulls/{pull_number}', { ...path, pull_number: n, body })
+        await write('PATCH /repos/{owner}/{repo}/pulls/{pull_number}', { ...path, pull_number: n, body })
       }),
   }
 }
@@ -509,6 +538,7 @@ function workflow({ defaultBranch, version }: { defaultBranch: string; version: 
 export const github: HostProvider = {
   id: 'github',
   matches: host => host === 'github.com',
+  aliases: { 'ssh.github.com': 'github.com' },
   connect: async (repo, { run, env }) => createGitHub(repo, await githubToken(run, env)),
   workflow,
 }
