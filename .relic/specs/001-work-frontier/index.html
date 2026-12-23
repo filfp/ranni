@@ -500,7 +500,7 @@
         </tr>
         <tr>
           <td><code>ranni submit [--part] [--base &lt;branch&gt;] [--title &lt;title&gt;] [--draft]</code></td>
-          <td>Pushes the branch and opens its pull request. The base defaults to the default branch and the title to the issue's. When the branch already has an open pull request, it adds the missing line to that body and keeps the rest. It refuses an issue that is closed or <code>waiting</code>.</td>
+          <td>Pushes the branch and opens its pull request. The base defaults to the default branch and the title to the issue's, with its references broken so that it ties no other issue, or <code>Work on #123</code> when one still would. When the branch already has an open pull request, it adds the missing line to that body and keeps the rest. It refuses an issue that is closed or <code>waiting</code>.</td>
         </tr>
         <tr>
           <td><code>ranni check --pr &lt;n&gt;</code></td>
