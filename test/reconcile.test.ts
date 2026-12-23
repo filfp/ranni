@@ -55,13 +55,31 @@ describe('judge', () => {
     expect(verdict([], [])).toEqual({ action: 'none' })
   })
 
-  test('waiting, before anything else', () => {
-    expect(verdict([closes(9)], [landed(9)], { labels: ['Waiting'] })).toEqual(warning('waiting', []))
+  const none: Verdict = { action: 'none' }
+  const notLanded: [string, HostPullRequest[], [number, Landing][]][] = [
+    ['no pull request', [], []],
+    ['completing work not landed yet', [closes(9, { base: 'dev' })], [[9, { state: 'merged' }]]],
+    ['a doubt', [closes(9, { base: 'dev' })], [[9, { state: 'doubt', via: [9, 10] }]]],
+    ['landed work that completes nothing', [refs(9)], [landed(9)]],
+    ['a completing one closed without merging', [closes(9, { state: 'CLOSED' })], []],
+  ]
+
+  test('waiting, before anything else, once completing work landed', () => {
+    expect(verdict([closes(9), refs(10, { state: 'OPEN' })], [landed(9)], { labels: ['Waiting'] })).toEqual(warning('waiting', []))
   })
 
-  test('open-pr: an open tied pull request, here or in a submodule', () => {
+  test.each(notLanded)('waiting with %s is the normal state of work', (_, prs, landings) => {
+    expect(verdict(prs, landings, { labels: ['waiting'] })).toEqual(none)
+  })
+
+  test('open-pr: an open tied pull request, here or in a submodule, once completing work landed', () => {
     expect(verdict([closes(9), refs(10, { state: 'OPEN' })], [landed(9)])).toEqual(warning('open-pr', [10]))
     expect(verdict([closes(9)], [landed(9)], {}, ['o/sub#4'])).toEqual(warning('open-pr', [], ['o/sub#4']))
+  })
+
+  test.each(notLanded)('an open pull request with %s is the normal state of work', (_, prs, landings) => {
+    expect(verdict([...prs, closes(20, { state: 'OPEN' })], landings)).toEqual(none)
+    expect(verdict(prs, landings, {}, ['o/sub#4'])).toEqual(none)
   })
 
   test('closed-unmerged: its only pull requests were closed without merging', () => {
@@ -159,7 +177,7 @@ describe('runReconcile', () => {
         1: [{ body: `${WAITING_MARKER}\nWhich?`, createdAt: day(2) }, { body: 'The first.', author: 'ana', createdAt: day(3) }],
         2: [{ body: `${WAITING_MARKER}\nWhich?`, createdAt: day(2) }],
       },
-      pullRequests: [merged(9)],
+      pullRequests: [merged(9, { body: 'Closes #1\nCloses #2' })],
     })
 
   test('an answered issue loses the label and is judged as not waiting', async () => {
@@ -204,7 +222,7 @@ describe('runReconcile', () => {
   const two = (failOn: (method: string, nth: number) => HostError | undefined) =>
     fakeHost({
       issues: [issue(1), issue(2), issue(3)],
-      pullRequests: [merged(9, { body: 'Closes #1\nCloses #2' }), pr(10, { body: 'Refs #3' })],
+      pullRequests: [merged(9, { body: 'Closes #1\nCloses #2' }), merged(10, { body: 'Refs #3' })],
       failOn,
     })
 
@@ -242,6 +260,15 @@ describe('runReconcile', () => {
     expect(m.failed).toEqual([{ id: '#2', reason: 'Not tried: the run stopped. Later.' }])
   })
 
+  test('a question or an open pull request before any work landed is neither closed nor warned', async () => {
+    const host = fakeHost({
+      issues: [issue(1, { labels: ['waiting'] }), issue(2)],
+      pullRequests: [pr(9, { body: 'Closes #2' })],
+    })
+    expect(await reconcile(host)).toMatchObject({ closed: [], warnings: [], failed: [] })
+    expect(host.writes).toEqual([])
+  })
+
   test('asks for pull requests since the oldest open issue, and says when the listing stopped', async () => {
     const host = fakeHost({ issues: [issue(1, { createdAt: day(5) }), issue(2, { createdAt: day(2) })] })
     const asked: unknown[] = []
@@ -259,20 +286,24 @@ describe('runReconcile', () => {
   test('a closed issue that an open pull request still names is a warning, also with no open issue', async () => {
     const host = fakeHost({
       issues: [issue(1, { state: 'closed' }), issue(2, { state: 'closed' })],
-      pullRequests: [pr(9, { body: 'Closes #1\nRefs #77' }), pr(10, { head: 'issue/1-more' }), merged(11, { body: 'Closes #2' })],
+      pullRequests: [
+        pr(9, { body: 'Closes #1\nCloses #77' }),
+        pr(10, { head: 'issue/1-more', title: 'More (#2)', body: 'Refs #2' }),
+        merged(11, { body: 'Closes #2' }),
+      ],
     })
     const m = await reconcile(host)
     expect(host.writes).toEqual([])
-    expect(m.warnings).toMatchObject([{ id: '#1', code: 'closed-with-open-pr', prs: [9, 10] }])
+    expect(m.warnings).toMatchObject([{ id: '#1', code: 'closed-with-open-pr', prs: [9] }])
   })
 
-  test('a pull request naming more than 50 issues is not looked up', async () => {
-    const body = Array.from({ length: 51 }, (_, i) => `Refs #${i + 1}`).join('\n')
+  test('a pull request completing more than 50 issues that are not open is not looked up', async () => {
+    const body = Array.from({ length: 51 }, (_, i) => `Closes #${i + 1}`).join('\n')
     const host = fakeHost({ issues: [issue(1, { state: 'closed' })], pullRequests: [pr(90, { body })] })
     const m = await reconcile(host)
     expect(m.warnings).toEqual([])
     expect(m.notes).toEqual([
-      '#90 names 51 issues, over the limit of 50, so closed issues it names were not checked.',
+      '#90 completes 51 issues that are not open, over the limit of 50, so they were not checked.',
     ])
   })
 })
@@ -359,7 +390,7 @@ describe('ranni reconcile', () => {
   const host = (failOn?: (method: string) => HostError | undefined) =>
     fakeHost({
       issues: [issue(1), issue(3)],
-      pullRequests: [merged(9), pr(10, { body: 'Refs #3' })],
+      pullRequests: [merged(9), merged(11, { body: 'Closes #3' }), pr(10, { body: 'Refs #3' })],
       failOn,
     })
 

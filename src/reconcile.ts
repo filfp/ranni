@@ -65,9 +65,12 @@ export function judge(
   const inState = (state: HostPullRequest['state']) => ties.filter(t => t.pr.state === state)
   const landed = (p: HostPullRequest) => landings.get(p.number)?.state === 'landed'
 
-  if (waitingLabel(issue) !== undefined) return warn('waiting', [])
+  // A question or an open pull request always stops a close. Until completing work landed, either is the
+  // normal state of work, which status shows.
+  const delivered = inState('MERGED').some(t => t.closes && landed(t.pr))
+  if (waitingLabel(issue) !== undefined) return delivered ? warn('waiting', []) : { action: 'none' }
   const open = inState('OPEN').map(t => t.pr)
-  if (open.length || openElsewhere.length) return warn('open-pr', open, openElsewhere)
+  if (open.length || openElsewhere.length) return delivered ? warn('open-pr', open, openElsewhere) : { action: 'none' }
   if (ties.length && inState('CLOSED').length === ties.length) return warn('closed-unmerged', ties.map(t => t.pr))
 
   const merged = inState('MERGED')
@@ -122,7 +125,7 @@ function warningText(code: WarningCode, number: number, prs: number[], elsewhere
     case 'reopened':
       return `It was reopened after ${list} reached ${target}, or it cannot be told which came first. Check what is missing, and close the issue yourself when it is done.`
     case 'closed-with-open-pr':
-      return `The issue is closed, but ${list} ${is} still open and ${many ? 'name' : 'names'} it. Merge or close ${many ? 'them' : 'it'}, or reopen the issue.`
+      return `The issue is closed, but ${list} ${is} still open and ${many ? 'say they complete' : 'says it completes'} it. Merge or close ${many ? 'them' : 'it'}, or reopen the issue.`
   }
 }
 
@@ -193,7 +196,7 @@ export async function runReconcile(deps: Deps, o: { dryRun: boolean }): Promise<
 
   const ctx: RefContext = { repo: home, issueUrl: host.issueUrl }
   const ties = new Map<number, Tie[]>()
-  /** Open pull requests by the numbers they name that are no open issue. */
+  /** Open pull requests by the numbers they complete that are no open issue. */
   const beyond = new Map<number, number[]>()
   for (const pr of listing.pullRequests) {
     const tied = tiedIssues(pr, home, ctx).filter(t => t.number <= MAX_NUMBER)
@@ -201,10 +204,9 @@ export async function runReconcile(deps: Deps, o: { dryRun: boolean }): Promise<
       if (open.has(number)) ties.set(number, [...(ties.get(number) ?? []), { pr, closes }])
     }
     if (pr.state !== 'OPEN') continue
-    const others = tied.filter(t => !open.has(t.number))
-    if (!others.length) continue
-    if (tied.length > MAX_NAMED) {
-      model.notes.push(`#${pr.number} names ${tied.length} issues, over the limit of ${MAX_NAMED}, so closed issues it names were not checked.`)
+    const others = tied.filter(t => t.closes && !open.has(t.number))
+    if (others.length > MAX_NAMED) {
+      model.notes.push(`#${pr.number} completes ${others.length} issues that are not open, over the limit of ${MAX_NAMED}, so they were not checked.`)
       continue
     }
     for (const { number } of others) beyond.set(number, [...(beyond.get(number) ?? []), pr.number])
