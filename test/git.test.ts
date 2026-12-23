@@ -61,7 +61,7 @@ describe('real git repository', () => {
     const spy: typeof run = (c, a, o) => (calls.push(a), run(c, a, o))
     const rg = await readRepoGit(spy, repo)
     expect(calls).toHaveLength(2)
-    expect(rg.available).toBe(true)
+    expect(rg.reason).toBeUndefined()
 
     const by = issueEvidence(rg, home, { repo: home, issueUrl })
     expect([...by.keys()].sort((a, b) => a - b)).toEqual([42, 43, 44, 45, 421])
@@ -79,8 +79,41 @@ describe('real git repository', () => {
 
   test('a directory that is not a repository is reported, not thrown', async () => {
     const rg = await readRepoGit(run, temp('ranni-plain-'))
-    expect(rg.available).toBe(false)
     expect(rg.reason).toContain('not a Git repository')
+    expect(rg.refs).toEqual([])
+  })
+
+  test('a failed log keeps the branches and says why commits are missing', async () => {
+    const spy: typeof run = async (c, a, o) =>
+      a[0] === 'log' ? { code: 128, stdout: '', stderr: 'fatal: bad object HEAD\nmore', missing: false } : run(c, a, o)
+    const rg = await readRepoGit(spy, repo)
+    expect(rg.reason).toBe('git log failed, so commits are missing (fatal: bad object HEAD)')
+    expect(rg.refs.length).toBeGreaterThan(0)
+    expect(rg.trailers).toEqual([])
+  })
+
+  test('a repository with no commits has nothing to report', async () => {
+    const empty = temp('ranni-empty-')
+    git(empty, 'init', '-q')
+    expect(await readRepoGit(run, empty)).toEqual({ refs: [], trailers: [] })
+  })
+
+  test('reads a submodule whose name has a space', async () => {
+    const top = temp('ranni-spaced-')
+    git(top, 'init', '-q')
+    writeFileSync(join(top, '.gitmodules'), '[submodule "the api"]\n\tpath = apps/the api\n')
+    expect(await readSubmodules(run, top)).toEqual({ present: [], missing: ['apps/the api'] })
+  })
+
+  test('a .gitmodules that declares nothing is no submodule; an unreadable one is a reason', async () => {
+    const top = temp('ranni-broken-')
+    git(top, 'init', '-q')
+    writeFileSync(join(top, '.gitmodules'), '')
+    expect(await readSubmodules(run, top)).toEqual({ present: [], missing: [] })
+    writeFileSync(join(top, '.gitmodules'), '<<<<<<< ours\n[submodule "a"]\n')
+    const broken = await readSubmodules(run, top)
+    expect(broken).toMatchObject({ present: [], missing: [] })
+    expect(broken.reason).toStartWith('git could not read .gitmodules (')
   })
 
   test('splits declared submodules by whether each folder is its own checkout', async () => {

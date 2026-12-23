@@ -4,7 +4,7 @@ import { connector, type Connect } from './host/resolve'
 import { runInit } from './init'
 import type { Io } from './init'
 import { renderImport, runImport } from './import'
-import { renderHuman } from './render'
+import { renderHuman, renderJson } from './render'
 import { run, type Runner } from './runner'
 import { buildStatus, parseId } from './status'
 
@@ -65,7 +65,7 @@ export async function main(
           else ids.push(parseId(a))
         }
         const model = await buildStatus({ ...deps, now: new Date(), cwd }, ids)
-        io.out(json ? JSON.stringify(model, null, 2) + '\n' : renderHuman(model))
+        io.out(json ? renderJson(model) : renderHuman(model))
         return 0
       }
       case 'import': {

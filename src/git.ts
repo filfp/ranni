@@ -12,7 +12,7 @@ export interface RefInfo extends BranchEvidence {
 }
 
 export interface RepoGit {
-  available: boolean
+  /** Why some or all of the evidence could not be read; unset when both reads answered. */
   reason?: string
   refs: RefInfo[]
   /** Commits that carry at least one trailer naming work. */
@@ -41,16 +41,21 @@ const realpathOr = (p: string) => {
  * The submodules the repository at `top` declares in its `.gitmodules`, split by whether each folder is its own
  * checkout. In one that was never checked out, Git would answer for the repository above it.
  */
-export async function readSubmodules(run: Runner, top: string): Promise<{ present: { path: string; dir: string }[]; missing: string[] }> {
+export async function readSubmodules(
+  run: Runner, top: string,
+): Promise<{ present: { path: string; dir: string }[]; missing: string[]; reason?: string }> {
   const present: { path: string; dir: string }[] = []
   const missing: string[] = []
   // Most repositories have no submodules, and cost no Git call.
   if (!existsSync(join(top, '.gitmodules'))) return { present, missing }
-  const res = await run('git', ['config', '--file', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$'], { cwd: top })
-  if (res.code !== 0) return { present, missing }
+  // With -z each record is the key, a line break and the value, so a name with a space reads right.
+  const res = await run('git', ['config', '-z', '--file', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$'], { cwd: top })
+  // 1 is no match.
+  if (res.code === 1) return { present, missing }
+  if (res.code !== 0) return { present, missing, reason: `git could not read .gitmodules (${firstLine(res.stderr)})` }
   const paths = res.stdout
-    .split('\n')
-    .map(l => l.trim().split(/\s+/).slice(1).join(' '))
+    .split('\0')
+    .map(record => record.slice(record.indexOf('\n') + 1))
     .filter(p => !!p && !p.startsWith('/') && !p.split('/').includes('..'))
   for (const path of paths) {
     const dir = resolve(top, path)
@@ -61,11 +66,13 @@ export async function readSubmodules(run: Runner, top: string): Promise<{ presen
   return { present, missing }
 }
 
+const firstLine = (s: string) => s.trim().split('\n')[0] ?? ''
+
 const TRAILER_KEYS = ['Refs', 'Closes', 'Fixes', 'Resolves']
 
 /** One for-each-ref read and one log read. Both are bounded by the repository's own size. */
 export async function readRepoGit(run: Runner, cwd: string): Promise<RepoGit> {
-  const none = { available: false, refs: [], trailers: [] }
+  const none = { refs: [], trailers: [] }
   const refsRes = await run(
     'git',
     [
@@ -78,7 +85,7 @@ export async function readRepoGit(run: Runner, cwd: string): Promise<RepoGit> {
   )
   if (refsRes.missing) return { ...none, reason: 'git is not installed' }
   if (refsRes.code !== 0) {
-    return { ...none, reason: `not a Git repository (${refsRes.stderr.trim().split('\n')[0] ?? ''})` }
+    return { ...none, reason: `not a Git repository (${firstLine(refsRes.stderr)})` }
   }
   const keys = TRAILER_KEYS.map(k => `key=${k}`).join(',')
   const logRes = await run(
@@ -86,8 +93,10 @@ export async function readRepoGit(run: Runner, cwd: string): Promise<RepoGit> {
     ['log', '--all', '--no-color', `--format=%H%x1f%cI%x1f%(trailers:${keys},valueonly,unfold,separator=%x1d)%x1e`],
     { cwd },
   )
-  // A repository without commits has no log; that is evidence of nothing, not a failure.
-  return { available: true, refs: parseRefs(refsRes.stdout), trailers: logRes.code === 0 ? parseLog(logRes.stdout) : [] }
+  const refs = parseRefs(refsRes.stdout)
+  // A repository without commits logs nothing and succeeds, so this is a real failure.
+  if (logRes.code !== 0) return { refs, trailers: [], reason: `git log failed, so commits are missing (${firstLine(logRes.stderr)})` }
+  return { refs, trailers: parseLog(logRes.stdout) }
 }
 
 export function parseRefs(out: string): RefInfo[] {

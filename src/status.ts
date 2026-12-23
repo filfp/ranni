@@ -17,6 +17,12 @@ export interface Deps {
   cwd: string
 }
 
+/** Set for a pull request read in a submodule: its path, and its own default branch. */
+export interface SubmoduleOrigin {
+  repo?: string
+  defaultBranch?: string
+}
+
 export interface ItemStatus {
   id: string
   number: number
@@ -35,8 +41,7 @@ export interface ItemStatus {
   ageSeconds: number
   branches: { name: string; remote: boolean; date: string }[]
   trailerCommits: number
-  /** `repo` is the submodule's path, set for a pull request read there. */
-  pullRequests: (PullRequestEvidence & { closes: boolean; landing: Landing['state']; repo?: string })[]
+  pullRequests: (PullRequestEvidence & SubmoduleOrigin & { closes: boolean; landing: Landing['state'] })[]
   links: { id: string; title: string; label: Label }[]
 }
 
@@ -44,15 +49,13 @@ export interface ItemStatus {
  * An open pull request tied to no issue (bots and apps left out). It is evidence that work
  * exists outside the frontier, for the reader to adopt into an issue or ignore.
  */
-export interface UntrackedPullRequest extends PullRequestEvidence {
+export interface UntrackedPullRequest extends PullRequestEvidence, SubmoduleOrigin {
   head: string
   /** Author login; empty when the host reports none. */
   author: string
   /** ISO date of the host's last update. */
   updatedAt: string
   ageSeconds: number
-  /** The submodule's path, set for a pull request read there. */
-  repo?: string
 }
 
 export interface StatusModel {
@@ -84,12 +87,13 @@ const slug = (r: RepoRef) => `${r.owner}/${r.name}`
 
 /** What one repository, the root or a submodule, says about the root's open issues. */
 interface Source {
+  /** The host repository, in the form two reads of the same one share. */
+  repository: string
   git: Map<number, GitEvidence>
-  gitProblem?: string
   /** Tied pull requests by issue, each with the host's date of its last update. */
   ties: Map<number, { evidence: ItemStatus['pullRequests'][number]; updatedAt: string }[]>
   /** Open pull requests by people, with every issue of the root each one names. */
-  candidates: { pr: HostPullRequest; numbers: number[]; repo?: string }[]
+  candidates: ({ pr: HostPullRequest; numbers: number[] } & SubmoduleOrigin)[]
   notes: string[]
 }
 
@@ -124,27 +128,34 @@ async function readSource(
   for (const { pr, ties: found } of tied) {
     for (const { number, closes } of found) {
       if (!open.has(number)) continue
-      const evidence = { ...evidenceOf(pr), closes, landing: landings.get(pr.number)?.state ?? 'unmerged', ...(path ? { repo: path } : {}) }
+      const evidence = { ...evidenceOf(pr), closes, landing: landings.get(pr.number)?.state ?? 'unmerged', ...(path ? { repo: path, defaultBranch } : {}) }
       ties.set(number, [...(ties.get(number) ?? []), { evidence, updatedAt: pr.updatedAt }])
     }
   }
+  const where = path ? `Submodule ${path}: ` : ''
   return {
+    repository: [host.repo.host, host.repo.owner, host.repo.name].join('/').toLowerCase(),
     git: issueEvidence(git, home, source),
-    gitProblem: git.available ? undefined : git.reason,
     ties,
     candidates: tied
       .filter(t => t.pr.state === 'OPEN' && !t.pr.authorIsBot)
-      .map(t => ({ pr: t.pr, numbers: t.ties.map(x => x.number), ...(path ? { repo: path } : {}) })),
-    notes: listing.truncated
-      ? [`The pull request listing of ${slug(host.repo)} stopped at ${PR_LIMIT}, so older ones are missing and landed work may look unlanded.`]
-      : [],
+      .map(t => ({ pr: t.pr, numbers: t.ties.map(x => x.number), ...(path ? { repo: path, defaultBranch } : {}) })),
+    notes: [
+      ...(git.reason ? [`${where}Git evidence unavailable: ${git.reason}.`] : []),
+      ...(listing.truncated
+        ? [`The pull request listing of ${slug(host.repo)} stopped at ${PR_LIMIT}, so older ones are missing and landed work may look unlanded.`]
+        : []),
+    ],
   }
 }
 
 /** The root repository's submodules: work on an issue often lands in one. One that cannot be read is a note. */
 async function readSubmoduleSources(deps: Deps, top: string, home: RepoRef, open: Set<number>): Promise<{ sources: Source[]; notes: string[] }> {
-  const { present, missing } = await readSubmodules(deps.run, top)
-  const notes = missing.map(p => `Submodule ${p} is not checked out, so its branches, commits and pull requests are missing.`)
+  const { present, missing, reason } = await readSubmodules(deps.run, top)
+  const notes = [
+    ...(reason ? [`Submodules could not be listed, so their evidence is missing: ${reason}.`] : []),
+    ...missing.map(p => `Submodule ${p} is not checked out, so its branches, commits and pull requests are missing.`),
+  ]
   const reads = await Promise.all(
     present.map(async ({ path, dir }) => {
       try {
@@ -165,6 +176,18 @@ async function readSubmoduleSources(deps: Deps, top: string, home: RepoRef, open
   return { sources, notes }
 }
 
+/** A repository read twice keeps its pull requests in the first read only. Git evidence stays: checkouts differ. */
+function oncePerRepository(sources: Source[]): Source[] {
+  const seen = new Set<string>()
+  return sources.map(source => {
+    if (!seen.has(source.repository)) {
+      seen.add(source.repository)
+      return source
+    }
+    return { ...source, ties: new Map(), candidates: [] }
+  })
+}
+
 /** The question of each issue, a few reads at a time. A failed read fails the whole call. */
 async function readQuestions(host: HostService, issues: HostIssue[]): Promise<Map<number, string>> {
   const questions = new Map<number, string>()
@@ -180,11 +203,10 @@ async function readQuestions(host: HostService, issues: HostIssue[]): Promise<Ma
 
 const isWaiting = (i: HostIssue) => i.labels.some(l => l.toLowerCase() === 'waiting')
 
-/** The open issues an issue's own title or body mentions. */
+/** The open issues an issue's body mentions. */
 function mentioned(issue: HostIssue, ctx: RefContext, open: Map<number, HostIssue>): HostIssue[] {
   const numbers = new Set(
-    [issue.title, issue.body]
-      .flatMap(text => mentionedRefs(text, ctx))
+    mentionedRefs(issue.body, ctx)
       // A reference to this repository carries its owner and name as `ctx` writes them.
       .filter(r => r.owner === ctx.repo.owner && r.name === ctx.repo.name && r.number !== issue.number)
       .map(r => r.number),
@@ -213,13 +235,9 @@ export async function buildStatus(deps: Deps, ids: number[]): Promise<StatusMode
     readSource(run, host, defaultBranch, top, home, openNumbers),
     readSubmoduleSources(deps, top, home, openNumbers),
   ])
-  const sources = [root, ...submodules.sources]
-
-  const notes = [
-    ...(root.gitProblem ? [`Git evidence unavailable: ${root.gitProblem}.`] : []),
-    ...sources.flatMap(s => s.notes),
-    ...submodules.notes,
-  ]
+  // The root goes first, so it wins over a submodule of the same repository.
+  const sources = oncePerRepository([root, ...submodules.sources])
+  const notes = [...new Set([...sources.flatMap(s => s.notes), ...submodules.notes])]
 
   // Every open issue is derived, shown or not, because a shown one may link to it.
   const derived = new Map(
@@ -288,13 +306,13 @@ async function untracked(
   const closed = others.length ? await host.getIssues(others) : new Map<number, HostIssue>()
   return candidates
     .filter(c => !c.numbers.some(n => closed.has(n)))
-    .map(({ pr, repo }) => ({
+    .map(({ pr, numbers: _, ...origin }) => ({
       ...evidenceOf(pr),
       head: pr.head,
       author: pr.author,
       updatedAt: pr.updatedAt,
       ageSeconds: age(pr.updatedAt),
-      ...(repo ? { repo } : {}),
+      ...origin,
     }))
     .sort((a, b) => byDate(b.updatedAt) - byDate(a.updatedAt) || a.number - b.number)
 }

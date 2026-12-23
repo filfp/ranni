@@ -40,7 +40,7 @@ describe('the board', () => {
         issue(2),
         issue(3),
         issue(4),
-        issue(5, { body: 'After #1 and #3, not #5, #99 or other/repo#2.\n\n```\n#4\n```', title: 'Then #2' }),
+        issue(5, { body: 'After #2, #1 and #3, not #5, #99 or other/repo#2.\n\n```\n#4\n```', title: 'Then #6' }),
         issue(6),
       ],
       comments: { 1: [{ body: `${WAITING_MARKER}\n\nWhich database?\nMore detail.` }] },
@@ -287,7 +287,7 @@ describe('submodules', () => {
         ],
       })
     const run = fakeRunner({
-      'git config --file .gitmodules': ok('submodule.backend.path apps/backend\n'),
+      'git config -z --file .gitmodules': ok('submodule.backend.path\napps/backend\0'),
       'git rev-parse --show-toplevel': (_a, cwd) => ok(cwd === dir && o.checkedOut !== false ? `${dir}\n` : `${top}\n`),
       'git for-each-ref': (_a, cwd) => ok(cwd === dir ? branchLine('issue/14-own') : ''),
       'git log': (_a, cwd) => ok(cwd === dir ? [trailer('a', '#13'), trailer('b', 'o/r#14')].join('\n') : ''),
@@ -329,6 +329,84 @@ describe('submodules', () => {
   })
 })
 
+describe('failed Git reads', () => {
+  test('a failed log is a note', async () => {
+    const run = fakeRunner({
+      'git rev-parse --show-toplevel': ok('/proj\n'),
+      'git for-each-ref': ok(branchLine('issue/1-x')),
+      'git log': fail('fatal: bad object', 128),
+    })
+    const m = await buildStatus(deps(fakeHost({ issues: [issue(1)] }), run), [])
+    expect(m.notes).toEqual(['Git evidence unavailable: git log failed, so commits are missing (fatal: bad object).'])
+    expect(m.items[0]!.label).toBe('in-flight')
+  })
+
+  function project(replies: Parameters<typeof fakeRunner>[0], hosts: (dir: string) => HostService, paths = ['apps/backend']) {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), 'ranni-proj-')))
+    afterAll(() => rmSync(top, { recursive: true, force: true }))
+    writeFileSync(join(top, '.gitmodules'), '')
+    for (const p of paths) mkdirSync(join(top, p), { recursive: true })
+    const run = fakeRunner({
+      'git config': ok(paths.map(p => `submodule.${p}.path\n${p}\0`).join('')),
+      'git rev-parse --show-toplevel': (_a, cwd) => ok(`${cwd}\n`),
+      'git for-each-ref': ok(''),
+      'git log': ok(''),
+      ...replies,
+    })
+    return { run, now: NOW, cwd: top, connect: async (cwd: string) => hosts(cwd.slice(top.length + 1)) }
+  }
+  const sub = (name: string, extra: Parameters<typeof fakeHost>[0] = {}) => fakeHost({ repo: { ...repo, name }, ...extra })
+
+  test("a submodule's failed Git read is a note naming it", async () => {
+    const root = fakeHost()
+    const backend = sub('backend')
+    const d = project(
+      { 'git for-each-ref': (_a, cwd) => (cwd?.endsWith('backend') ? fail('fatal: broken', 128) : ok('')) },
+      dir => (dir ? backend : root),
+    )
+    expect((await buildStatus(d, [])).notes).toEqual(['Submodule apps/backend: Git evidence unavailable: not a Git repository (fatal: broken).'])
+  })
+
+  test('a .gitmodules Git cannot read is a note', async () => {
+    const root = fakeHost()
+    const d = project({ 'git config': fail('fatal: bad config line 1', 128) }, () => root)
+    expect((await buildStatus(d, [])).notes).toEqual([
+      'Submodules could not be listed, so their evidence is missing: git could not read .gitmodules (fatal: bad config line 1).',
+    ])
+  })
+
+  test('a repository read twice counts its pull requests once, and the root wins', async () => {
+    const root = fakeHost({ issues: [issue(1)], pullRequests: [pr(2, { body: 'Refs #1' }), pr(3)] })
+    const same = fakeHost({ repo: { ...repo, owner: 'O', name: 'R' }, pullRequests: [pr(2, { body: 'Refs #1' }), pr(3)] })
+    const lib = () => sub('lib', { pullRequests: [pr(4, { body: 'Refs o/r#1' }), pr(5)] })
+    const hosts: Record<string, HostService> = { '': root, mirror: same, one: lib(), two: lib() }
+    const m = await buildStatus(project({}, dir => hosts[dir]!, ['mirror', 'one', 'two']), [])
+    expect(m.items[0]!.pullRequests.map(p => [p.number, p.repo])).toEqual([[2, undefined], [4, 'one']])
+    expect(m.untracked.map(p => [p.number, p.repo]).sort()).toEqual([[3, undefined], [5, 'one']])
+  })
+
+  test("a stack names its target unless it is the repository's own default branch", async () => {
+    const stacked = (number: number, base: string, target: string, extra: object = {}) =>
+      pr(number, { head: `h${number}`, base, stack: { number: 7, position: 2, size: 3, base: target }, ...extra })
+    const root = fakeHost({
+      issues: [issue(1)],
+      pullRequests: [stacked(2, 'part', 'main', { body: 'Refs #1' }), stacked(3, 'dev', 'dev', { body: 'Refs #1' }), stacked(4, 'part', 'main')],
+    })
+    const backend = sub('backend', {
+      defaultBranch: 'master',
+      pullRequests: [stacked(5, 'part', 'master', { body: 'Refs o/r#1' }), stacked(6, 'main', 'main', { body: 'Refs o/r#1' }), stacked(8, 'part', 'master')],
+    })
+    const m = await buildStatus(project({}, dir => (dir ? backend : root)), [])
+    const lines = renderHuman(m).split('\n').map(l => l.trim())
+    expect(lines).toContain('PR #2 stack #7 2 of 3')
+    expect(lines).toContain('PR #3 stack #7 2 of 3 onto dev')
+    expect(lines).toContain('PR apps/backend#5 stack #7 2 of 3')
+    expect(lines).toContain('PR apps/backend#6 stack #7 2 of 3 onto main')
+    expect(lines).toContain('h4  ·  stack #7 2 of 3')
+    expect(lines).toContain('h8  ·  stack #7 2 of 3')
+  })
+})
+
 describe('the status command', () => {
   async function status(args: string[], host: HostService) {
     let out = ''
@@ -352,6 +430,13 @@ describe('the status command', () => {
     expect(JSON.parse(r.out).items.map((i: { id: string }) => i.id)).toEqual(['#2'])
     expect((await status(['--kind', 'work'], host)).err).toBe('ranni: Unknown option --kind.\n')
     expect((await status(['--kind=work'], host)).err).toBe('ranni: Unknown option --kind=work.\n')
+  })
+  test('--json escapes what a terminal would act on, without changing the data', async () => {
+    const title = 'a\x7f\x80\x9b\x9f\u061c\u200e\u200f\u202a\u202e\u2066\u2069\x1bz é'
+    const r = await status(['--json'], fakeHost({ issues: [issue(1, { title })] }))
+    expect(r.out).not.toMatch(/[\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/)
+    expect(r.out).toContain('a\\u007f\\u0080\\u009b')
+    expect(JSON.parse(r.out).items[0].title).toBe(title)
   })
   test('formats ages', () => {
     expect(formatAge(30)).toBe('now')

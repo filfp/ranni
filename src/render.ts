@@ -18,19 +18,33 @@ export function formatAge(seconds: number): string {
 
 const plural = (n: number, w: string, many = `${w}s`) => `${n} ${n === 1 ? w : many}`
 
+/** Control characters past C0, and the ones that reorder text. */
+const UNSAFE = '\\x7f-\\x9f\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069'
+const DROPPED = new RegExp(`[\\x00-\\x1f${UNSAFE}]`, 'g')
+const ESCAPED = new RegExp(`[${UNSAFE}]`, 'g')
+
+/**
+ * The model as JSON. `JSON.stringify` escapes C0 only; the rest is escaped here, which leaves the parsed data
+ * as it was.
+ */
+export function renderJson(model: StatusModel): string {
+  const text = JSON.stringify(model, null, 2).replace(ESCAPED, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+  return `${text}\n`
+}
+
 /**
  * Titles, names and questions are written by others and reach the terminal. Line breaks and tabs become a
  * space; other control characters, and the ones that reorder text, are dropped.
  */
-const printable = (line: string) => line.replace(/[\t\r\n]+/g, ' ').replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '')
+const printable = (line: string) => line.replace(/[\t\r\n]+/g, ' ').replace(DROPPED, '')
 
 const prName = (p: ItemStatus['pullRequests'][number]) => `PR ${p.repo ?? ''}#${p.number}`
 
 /** Stack, review decision, threads and checks of an open pull request. */
-function reviewState(p: UntrackedPullRequest | ItemStatus['pullRequests'][number], defaultBranch?: string): string {
+function reviewState(p: UntrackedPullRequest | ItemStatus['pullRequests'][number], rootDefault: string): string {
   const bits: string[] = []
   if (p.stack) {
-    const onto = p.stack.base && p.stack.base !== defaultBranch ? ` onto ${p.stack.base}` : ''
+    const onto = p.stack.base && p.stack.base !== (p.defaultBranch ?? rootDefault) ? ` onto ${p.stack.base}` : ''
     bits.push(`stack #${p.stack.number} ${p.stack.position} of ${p.stack.size}${onto}`)
   }
   if (p.reviewDecision === 'CHANGES_REQUESTED') bits.push('changes requested')
@@ -46,8 +60,7 @@ function detailLines(it: ItemStatus, defaultBranch: string): string[] {
   if (it.label === 'waiting') lines.push(`? ${it.waiting || '(no question written)'}`)
   if (it.label === 'in-review' || it.label === 'waiting') {
     for (const p of it.pullRequests.filter(p => p.state === 'OPEN')) {
-      // A submodule has its own default branch, which this board does not print.
-      lines.push([prName(p), p.isDraft ? '(draft)' : '', reviewState(p, p.repo ? p.baseRef : defaultBranch)].filter(Boolean).join(' '))
+      lines.push([prName(p), p.isDraft ? '(draft)' : '', reviewState(p, defaultBranch)].filter(Boolean).join(' '))
     }
   }
   for (const p of it.pullRequests) {
@@ -74,7 +87,7 @@ function untrackedLines(prs: UntrackedPullRequest[], defaultBranch: string): str
     const who = p.author ? `  ·  @${p.author}` : ''
     const where = p.repo ? `  ·  ${p.repo}` : ''
     out.push(`  ${`#${p.number}`.padEnd(numW)}  ${p.title}${who}  ·  ${formatAge(p.ageSeconds)}${where}`)
-    const state = [p.isDraft ? '(draft)' : '', reviewState(p, p.repo ? p.baseRef : defaultBranch)].filter(Boolean).join(' ')
+    const state = [p.isDraft ? '(draft)' : '', reviewState(p, defaultBranch)].filter(Boolean).join(' ')
     const detail = [p.head, state].filter(Boolean).join('  ·  ')
     if (detail) out.push(`  ${' '.repeat(numW)}  ${detail}`)
   }
