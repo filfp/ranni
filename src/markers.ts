@@ -20,7 +20,7 @@ export function sameOrigin(a: string, b: string): boolean {
   return encodeUri(a) === encodeUri(b)
 }
 
-/** Reads the unbroken run of marker lines that opens the text; `rest` is what follows it. */
+/** Reads the unbroken run of markers that opens the text; `rest` is what follows it. */
 export function readMarkers(text: string): { origins: string[]; waiting: boolean; byRanni: boolean; rest: string } {
   const origins: string[] = []
   let waiting = false
@@ -30,7 +30,15 @@ export function readMarkers(text: string): { origins: string[]; waiting: boolean
     const newline = text.indexOf('\n', at)
     const end = newline < 0 ? text.length : newline
     const marker = MARKER.exec(text.slice(at, end).trimEnd())
-    if (!marker) break
+    if (!marker) {
+      // A note may carry its text on the marker's own line.
+      if (text.startsWith(NOTE_MARKER, at)) {
+        byRanni = true
+        at += NOTE_MARKER.length
+        if (text[at] === ' ') at++
+      }
+      break
+    }
     const [, kind, value] = marker
     byRanni = true
     if (kind === 'waiting') waiting = true

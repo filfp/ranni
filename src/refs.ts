@@ -7,7 +7,9 @@ export interface RefContext { repo: RepoRef; issueUrl: RegExp }
 const FENCE = /^([ \t]*(?:>[ \t]*)*)((?:[-*+]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})([^\n]*)$/
 const CLOSING = /(?<![\w-])(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?:[ \t]*:[ \t]*|[ \t]+)/gi
 const SHORT_REF = /(?<![\w./#&-])([\w./-]*)#(\d+)(?!\w)/g
-const REFS_LINE = /^[ \t]*refs(?![\w-])/i
+const REFS_LINE = /^(?:[ \t]*(?:[-+*]|\d{1,9}[.)]|\[[ xX]\]))*[ \t]*refs(?![\w-])/i
+const LINKED_REF = /\[([\w./-]*#\d+)\]\([^()\[\]\s]*\)/g
+const BRACKETED_URL = /<(https?:\/\/[^<>\s]*)>/g
 /** Stands where code or a comment was, so the text around it does not join into a reference. */
 const HIDDEN = ' \0 '
 
@@ -36,117 +38,78 @@ function afterFence(text: string, start: number, open: RegExpExecArray): number 
   return text.length
 }
 
-/** Where each inline code span may close: the backtick runs by length, each with its paragraph. */
-function backtickRuns(text: string) {
-  const runs = new Map<number, { at: number; paragraph: number }[]>()
-  const paragraphs: number[] = []
-  let paragraph = 0
+/** For each backtick run, where the next run of its length in the same paragraph starts. */
+function spanCloses(text: string): Map<number, number> {
+  const closes = new Map<number, number>()
+  const open = new Map<number, number>()
   let at = 0
   for (const line of text.split('\n')) {
-    if (!line.trim() || FENCE.test(line)) paragraph++
-    paragraphs.push(paragraph)
+    if (!line.trim() || FENCE.test(line)) open.clear()
     for (const run of line.matchAll(/`+/g)) {
-      const list = runs.get(run[0].length) ?? []
-      list.push({ at: at + run.index, paragraph })
-      runs.set(run[0].length, list)
+      const opener = open.get(run[0].length)
+      if (opener !== undefined) closes.set(opener, at + run.index)
+      open.set(run[0].length, at + run.index)
     }
     at += line.length + 1
   }
-  return { runs, paragraphs }
+  return closes
 }
 
-/** The text without code blocks, code spans and HTML comments. An unclosed block hides the rest. */
+/** The offset where text resumes: `start`, or past the fenced blocks that open there. */
+function skipFences(text: string, start: number): number {
+  let at = start
+  while (at < text.length) {
+    const newline = text.indexOf('\n', at)
+    const end = newline < 0 ? text.length : newline
+    const open = FENCE.exec(text.slice(at, end))
+    if (!open || (open[3]![0] === '`' && open[4]!.includes('`'))) break
+    at = afterFence(text, end + 1, open)
+  }
+  return at
+}
+
+/** The text without fenced blocks, code spans and HTML comments. An unclosed fence or comment hides the rest. */
 function visibleText(source: string): string {
   const text = source.replace(/\r\n?/g, '\n')
-  const { runs, paragraphs } = backtickRuns(text)
-  const used = new Map<number, number>()
-  const plain = /[^`<\\\n]+/y
-  const tag = /<(pre|code)(?=[\s>])/iy
+  const closes = spanCloses(text)
+  const special = /\n|`+|<!--/g
   let out = ''
-  let i = 0
-  let line = 0
-  let counted = 0
-  let lineStart = true
-  let mayIndent = true
-  const paragraphAt = (offset: number) => {
-    for (; counted < offset; counted++) if (text[counted] === '\n') line++
-    return paragraphs[line]
+  let from = 0
+  const hide = (start: number, end: number) => {
+    out += text.slice(from, start) + HIDDEN
+    from = special.lastIndex = end
+  }
+  const fences = (at: number) => {
+    const end = skipFences(text, at)
+    if (end > at) {
+      hide(at, end)
+      out += '\n'
+    }
   }
 
-  while (i < text.length) {
-    if (lineStart) {
-      lineStart = false
-      const newline = text.indexOf('\n', i)
-      const end = newline < 0 ? text.length : newline
-      const current = text.slice(i, end)
-      const fence = FENCE.exec(current)
-      if (fence && !(fence[3]![0] === '`' && fence[4]!.includes('`'))) {
-        i = afterFence(text, end + 1, fence)
-        out += `${HIDDEN}\n`
-        lineStart = true
-        mayIndent = true
-        continue
-      }
-      const blank = !current.trim()
-      if (mayIndent && !blank && /^(?: {4}| {0,3}\t)/.test(current)) {
-        i = end + 1
-        out += `${HIDDEN}\n`
-        lineStart = true
-        continue
-      }
-      mayIndent = blank
-    }
-
-    plain.lastIndex = i
-    const chunk = plain.exec(text)
-    if (chunk) {
-      out += chunk[0]
-      i = plain.lastIndex
-      continue
-    }
-    const char = text[i]!
-    if (char === '\n') {
-      out += char
-      i++
-      lineStart = true
-    } else if (char === '\\') {
-      const escapes = /[!-/:-@[-`{-~]/.test(text[i + 1] ?? '')
-      out += escapes ? HIDDEN : char
-      i += escapes ? 2 : 1
-    } else if (char === '`') {
-      let length = 1
-      while (text[i + length] === '`') length++
-      const list = runs.get(length) ?? []
-      let next = used.get(length) ?? 0
-      while (next < list.length && list[next]!.at <= i) next++
-      used.set(length, next)
-      const close = list[next]
-      if (close && close.paragraph === paragraphAt(i)) {
-        out += HIDDEN
-        i = close.at + length
-      } else {
-        out += text.slice(i, i + length)
-        i += length
-      }
-    } else if (text.startsWith('<!--', i)) {
-      const end = text.indexOf('-->', i + 2)
-      out += HIDDEN
-      i = end < 0 ? text.length : end + 3
+  fences(0)
+  for (let match; (match = special.exec(text)); ) {
+    const [token] = match
+    if (token === '\n') fences(special.lastIndex)
+    else if (token === '<!--') {
+      const end = text.indexOf('-->', match.index + 2)
+      hide(match.index, end < 0 ? text.length : end + 3)
     } else {
-      tag.lastIndex = i
-      const open = tag.exec(text)
-      if (open) {
-        const close = new RegExp(`</${open[1]}\\s*>`, 'gi')
-        close.lastIndex = i
-        out += HIDDEN
-        i = close.test(text) ? close.lastIndex : text.length
-      } else {
-        out += char
-        i++
-      }
+      const close = closes.get(match.index)
+      if (close !== undefined) hide(match.index, close + token.length)
     }
   }
-  return out
+  return out + text.slice(from)
+}
+
+/** A line without the emphasis and link syntax that hand-written references are wrapped in. */
+function unwrap(line: string): string {
+  return line
+    // A run inside a word or a name, as in `a_b` or `__init__#3`, stays.
+    .replace(/[*_]+/g, (run: string, at: number) =>
+      /^[\s([:]?$/.test(line.charAt(at - 1)) || /^[\s)\]:,.;!?]?$/.test(line.charAt(at + run.length)) ? '' : run)
+    .replace(LINKED_REF, '$1')
+    .replace(BRACKETED_URL, '$1')
 }
 
 /** The references on one line of visible text, in order. */
@@ -190,9 +153,13 @@ function unique(refs: IssueRef[]): IssueRef[] {
   return [...byIssue.values()]
 }
 
+function lines(text: string): string[] {
+  return visibleText(text).split('\n').map(unwrap)
+}
+
 /** Closing keywords anywhere outside code, and every issue on a `Refs` line. One entry per issue; closes wins. */
 export function declaredRefs(text: string, ctx: RefContext): IssueRef[] {
-  return unique(visibleText(text).split('\n').flatMap(line => {
+  return unique(lines(text).flatMap(line => {
     const refs = lineRefs(line, ctx)
     return REFS_LINE.test(line) ? refs : refs.filter(ref => ref.closes)
   }))
@@ -200,7 +167,7 @@ export function declaredRefs(text: string, ctx: RefContext): IssueRef[] {
 
 /** Every issue mentioned outside code. */
 export function mentionedRefs(text: string, ctx: RefContext): IssueRef[] {
-  return unique(visibleText(text).split('\n').flatMap(line => lineRefs(line, ctx)))
+  return unique(lines(text).flatMap(line => lineRefs(line, ctx)))
 }
 
 /** The issue number of an `issue/123-slug` branch, with or without a prefix folder. */

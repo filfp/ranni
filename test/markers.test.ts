@@ -17,6 +17,11 @@ test('each marker', () => {
   for (const m of [NOTE_MARKER, RECONCILE_MARKER, originMarker('x:1')])
     expect(readMarkers(m)).toMatchObject({ waiting: false, byRanni: true, rest: '' })
 })
+test('text on the line of a note marker does not void it', () => {
+  expect(readMarkers(`${NOTE_MARKER} my note\nmore`)).toEqual({ origins: [], waiting: false, byRanni: true, rest: 'my note\nmore' })
+  expect(readMarkers(`${originMarker('x:1')}\n${NOTE_MARKER}note`)).toEqual({ origins: ['x:1'], waiting: false, byRanni: true, rest: 'note' })
+  expect(readMarkers(`${WAITING_MARKER} Q?`).byRanni).toBe(false)
+})
 test('CRLF text', () => {
   expect(readMarkers(`${originMarker('x:1')}\r\n${WAITING_MARKER}\r\nQ?\r\n`))
     .toEqual({ origins: ['x:1'], waiting: true, byRanni: true, rest: 'Q?\r\n' })

@@ -32,7 +32,7 @@ test('owner and name compare without case', () => {
   expect(declaredRefs('Closes Other/Repo#3\nRefs: other/repo#3', ctx))
     .toEqual([{ owner: 'Other', name: 'Repo', number: 3, closes: true }])
 })
-test.each(['Closes #0', 'Closes #12abc', 'Closes abc#12', 'Closes ##12', 'Closes &#12;', 'Closes \\#12',
+test.each(['Closes #0', 'Closes #12abc', 'Closes abc#12', 'Closes ##12', 'Closes &#12;',
   'Closes https://github.com/o/r/issues/0', 'Closes https://github.com/o/r/issues/12abc'])('no reference in %s', t => {
   expect(nums(t)).toEqual([])
   expect(mentionedRefs(t, ctx)).toEqual([])
@@ -48,15 +48,11 @@ test.each([
   '``` js\n``` not a closer\nCloses #4\n```',
   '> ```\n> Closes #4\n> ```',
   '- ```\n  Closes #4\n  ```',
-  'Text\n\n    Closes #4',
   '`` a ` Closes #4 ``',
   'a `multi\nCloses #4\nline` span',
-  '\\` `Closes #4`',
   '<!-- Closes #4 -->',
   '<!--\nCloses #4\n-->',
   '<!-- unclosed\nCloses #4',
-  '<pre>\nCloses #4\n</pre>',
-  '<code>Closes #4</code>',
   'Closes `x` #4',
 ])('hidden: %j', t => expect(nums(t)).toEqual([]))
 test.each([
@@ -67,6 +63,36 @@ test.each([
   'a ` stray\n\nCloses #4 and ` another',
   'inline ```x``` then Closes #4',
 ])('visible after code: %j', t => expect(nums(t)).toEqual([[4, true]]))
+test.each([
+  ['- Refs: #4', false],
+  ['- Refs #4', false],
+  ['* Refs #5', false, 5],
+  ['**Refs:** #4', false],
+  ['- **Refs**: #4', false],
+  ['- [ ] Refs #4', false],
+  ['_Refs #4_', false],
+  ['**Closes:** #4', true],
+  ['**Closes** #4', true],
+  ['__Closes__ #4', true],
+  ['Closes **#4**', true],
+  ['Closes: **#4**', true],
+  ['_Closes #4_', true],
+  ['__Closes #4__', true],
+  ['- Changes\n\n    - Closes #4', true],
+  ['- Changes\n\n\t- Closes #4', true],
+  ['1. Done\n\n    Refs: #4', false],
+  ['1. a\n\n    Closes #4', true],
+  ['Closes [#4](https://github.com/o/r/issues/4)', true],
+  ['Closes <https://github.com/o/r/issues/4>', true],
+  ['**Closes** [**#4**](https://github.com/o/r/issues/4).', true],
+] as [string, boolean, number?][])('hand-written form %j', (text, closes, number = 4) => {
+  expect(nums(text)).toEqual([[number, closes]])
+})
+test('underscores inside a name stay', () => {
+  expect(declaredRefs('Closes o/__init__#3, closes my_org/a_b#4', ctx).map(r => `${r.owner}/${r.name}`))
+    .toEqual(['o/__init__', 'my_org/a_b'])
+  expect(nums('Closes #12_abc')).toEqual([])
+})
 test('mentions', () => {
   expect(mentionedRefs('see #4, (o/x#5) and https://github.com/o/r/issues/6#issuecomment-1 `#7` https://a.io/p#8', ctx))
     .toEqual([
@@ -84,11 +110,11 @@ test('branches', () => {
   expect(branchIssue('tissue/1')).toBeUndefined()
 })
 describe('hostile input', () => {
-  const units = ['a', 'a/', '#1', 'close ', 'close:', '`', '` ', '<!--', '<pre>', '\\', '> ', '\n', '```\n', ' ', 'https://github.com/a/']
+  const units = ['a', 'a/', '#1', 'close ', 'close:', '`', '` ', '<!--', '<pre>', '\\', '> ', '\n', '```\n', ' ', 'https://github.com/a/', '*', '_', '**a', 'a_', '- ', '- [ ] ', '[#1](', '[a', '<http://', '``a']
   test.each(units)('200,000 characters of %j return quickly', unit => {
     const long = unit.repeat(Math.ceil(200_000 / unit.length))
     const start = performance.now()
-    for (const t of [long, `close${long}x`, `${'`'.repeat(100_000)}${long}\u2028\``, `${long}\n\`\`\``]) {
+    for (const t of [long, `close${long}x`, `a${long}a`, `${'`'.repeat(100_000)}${long}\u2028\``, `${long}\n\`\`\``]) {
       declaredRefs(t, ctx)
       mentionedRefs(t, ctx)
       branchIssue(t)
