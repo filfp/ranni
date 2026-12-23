@@ -9,7 +9,7 @@ import {
   issuesByNumberQuery,
   objectsQuery,
   openPullRequestsQuery,
-  pullRequestQuery,
+  PULL_REQUEST_QUERY,
   REPOSITORY_QUERY,
   toComment,
   toIssue,
@@ -79,22 +79,30 @@ export function toHostError(e: unknown): HostError {
     return hostError(known ? GRAPHQL_KINDS[known.type!]! : limited ? 'rate-limit' : 'other', errors[0]!.message)
   }
   if (failure.name === 'AbortError') return hostError('network')
-  if (failure.name !== 'HttpError') return hostError('other', failure.message ?? e)
+  // Anything else comes from reading an answer that did not have the shape asked for.
+  if (failure.name !== 'HttpError') return new HostError('other', 'GitHub answered something unexpected.')
   const { status } = failure
   // Octokit reports a fetch that failed as status 500 with no response.
   if (!failure.response) return hostError('network')
   if (status === 401) return hostError('auth')
-  if (status === 429 || (status === 403 && limited)) return hostError('rate-limit')
+  const secondary = /secondary rate limit/i.test(failure.message ?? '')
+  if (status === 429 || (status === 403 && (limited || secondary))) return hostError('rate-limit')
   if (status === 403) return hostError('forbidden')
   return hostError(status === 404 ? 'not-found' : 'other', failure.message)
 }
 
+/** Whether the failure is only that lookups under `repository`, named as `lookup` accepts, found nothing. */
+function onlyMissing(e: unknown, lookup: (name: string) => boolean = () => true): boolean {
+  const errors = graphqlErrors(e)
+  return errors.length > 0 && errors.every(
+    x => x.type === 'NOT_FOUND' && x.path?.length === 2 && x.path[0] === 'repository' && lookup(String(x.path[1])),
+  )
+}
+
 /** The data of a query whose only errors are aliased lookups that found nothing; any other failure is thrown. */
 function foundData<T>(e: unknown): T {
-  const errors = graphqlErrors(e)
-  const onlyMissing = errors.every(x => x.type === 'NOT_FOUND' && x.path?.length === 2 && x.path[0] === 'repository')
   const { data } = e as OctokitFailure
-  if (!errors.length || !onlyMissing || !data) throw e
+  if (!onlyMissing(e) || !data) throw e
   return data as T
 }
 
@@ -194,12 +202,12 @@ export function createGitHub(repo: RepoRef, token: string, fetch?: typeof global
     listPullRequests: ({ limit, since }) =>
       read(async () => {
         type Data = { repository: { pullRequests: { nodes: PullRequestNode[] } } }
-        const [open, done] = await Promise.all([
-          withStacks(stacks => octokit.graphql.paginate<Data>(openPullRequestsQuery(stacks), at)),
-          doneSince(limit, since),
-        ])
-        // One merged between the two reads is in both; the later state wins.
-        const nodes = new Map([...open.repository.pullRequests.nodes, ...done.nodes].map(n => [n.number, n]))
+        // One after the other: read together, one merged between the two answers would be in neither.
+        const open = await withStacks(stacks => octokit.graphql.paginate<Data>(openPullRequestsQuery(stacks), at))
+        const done = await doneSince(limit, since)
+        const newest = open.repository.pullRequests.nodes.toSorted((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+        // One merged in between is in both; the later state wins.
+        const nodes = new Map([...newest, ...done.nodes].map(n => [n.number, n]))
         return {
           pullRequests: [...nodes.values()].map(toPullRequest),
           truncated: done.truncated,
@@ -236,12 +244,11 @@ export function createGitHub(repo: RepoRef, token: string, fetch?: typeof global
       read(async () => {
         type Data = { repository: { pullRequest: PullRequestNode } }
         try {
-          const data = await withStacks(stacks => octokit.graphql<Data>(pullRequestQuery(stacks), { ...at, number: n }))
-          const node = data.repository.pullRequest
+          const { repository } = await octokit.graphql<Data>(PULL_REQUEST_QUERY, { ...at, number: n })
+          const node = repository.pullRequest
           return { ...toPullRequest(node), labels: node.labels!.nodes.map(l => l.name) }
         } catch (e) {
-          const unknown = graphqlErrors(e).some(x => x.type === 'NOT_FOUND' && x.path?.[1] === 'pullRequest')
-          if (unknown) return undefined
+          if (onlyMissing(e, name => name === 'pullRequest')) return undefined
           throw e
         }
       }),

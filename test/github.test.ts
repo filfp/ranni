@@ -33,7 +33,7 @@ function hostWith(replies: Record<string, Reply>) {
     sent.push(call)
     const reply = replies[operation]
     if (reply === undefined) throw new Error(`no reply for ${operation}`)
-    const body = typeof reply === 'function' ? reply(call) : reply
+    const body = typeof reply === 'function' ? await reply(call) : reply
     return body instanceof Response ? body : json(body)
   }) as typeof globalThis.fetch
   return { host: createGitHub(REPO, TOKEN, fetch), sent }
@@ -241,6 +241,44 @@ describe('pull requests', () => {
     expect(pullRequests.map(p => [p.number, p.state])).toEqual([[10, 'MERGED']])
   })
 
+  test('one merged between the two answers is not lost', async () => {
+    let merged = false
+    const node = done(10, '2026-03-02T00:00:00Z')
+    // The merge happens right after the first answer; the open listing is the slow one.
+    const answer = (nodes: unknown[]) => ((merged = true), page('pullRequests', nodes))
+    const { host, sent } = hostWith({
+      OpenPullRequests: async () => {
+        await Bun.sleep(5)
+        return answer(merged ? [] : pullsOpen.data.repository.pullRequests.nodes)
+      },
+      DonePullRequests: () => answer(merged ? [node] : []),
+    })
+    const { pullRequests } = await host.listPullRequests({ limit: 10 })
+    expect(pullRequests.map(p => [p.number, p.state])).toEqual([[10, 'MERGED']])
+    expect(sent.find(s => s.operation === 'OpenPullRequests')!.query).toContain('field: CREATED_AT')
+  })
+
+  test('open ones come newest update first', async () => {
+    const node = pullsOpen.data.repository.pullRequests.nodes[0]!
+    const open = [{ ...node, number: 12, updatedAt: '2026-01-01T00:00:00Z' }, { ...node, number: 11, updatedAt: '2026-02-01T00:00:00Z' }]
+    const { host } = hostWith({ OpenPullRequests: page('pullRequests', open), DonePullRequests: noOpen })
+    expect((await host.listPullRequests({ limit: 10 })).pullRequests.map(p => p.number)).toEqual([11, 12])
+  })
+
+  // 5
+  test.each([
+    ['FAILURE', 'SUCCESS', 1],
+    ['ERROR', 'SUCCESS', 1],
+    ['FAILURE', 'FAILURE', 1],
+    ['PENDING', 'SUCCESS', 0],
+  ])('a rollup of %s over a %s context counts %i', async (state, conclusion, failing) => {
+    const rollup = { state, contexts: { nodes: [{ __typename: 'CheckRun', conclusion }] } }
+    const node = { ...pullsOpen.data.repository.pullRequests.nodes[0]!, commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] } }
+    const { host, sent } = hostWith({ OpenPullRequests: page('pullRequests', [node]), DonePullRequests: noOpen })
+    expect((await host.listPullRequests({ limit: 10 })).pullRequests[0]!.failingChecks).toBe(failing)
+    expect(sent.find(s => s.operation === 'OpenPullRequests')!.query).toContain('statusCheckRollup { state')
+  })
+
   test('a host without stacks repeats the open listing without them', async () => {
     const node: Record<string, unknown> = { ...pullsOpen.data.repository.pullRequests.nodes[0]! }
     delete node.stack
@@ -255,43 +293,35 @@ describe('pull requests', () => {
     expect(sent.filter(s => s.operation === 'OpenPullRequests')).toHaveLength(2)
   })
 
-  test('getPullRequest gives the labels', async () => {
-    const node = { ...pullsOpen.data.repository.pullRequests.nodes[0]!, labels: { nodes: [{ name: 'no-issue' }] } }
+  const light = { ...pullsDone.data.repository.pullRequests.nodes[0]!, labels: { nodes: [{ name: 'no-issue' }] } }
+  const missing = (...path: string[]) => ({ type: 'NOT_FOUND', path, message: 'Could not resolve to a PullRequest.' })
+
+  test('getPullRequest reads the light fields and the labels', async () => {
+    const node = { ...light, number: 10, state: 'OPEN', mergedAt: null, mergeCommit: null }
     const { host, sent } = hostWith({ PullRequest: { data: { repository: { pullRequest: node } } } })
-    expect(await host.getPullRequest(10)).toMatchObject({ number: 10, labels: ['no-issue'], failingChecks: 2, unresolvedThreads: 1 })
-    expect(sent[0]!.variables).toEqual({ owner: 'o', name: 'r', number: 10 })
-  })
-
-  test('getPullRequest works without stacks', async () => {
-    const node: Record<string, unknown> = { ...pullsOpen.data.repository.pullRequests.nodes[0]!, labels: { nodes: [] } }
-    delete node.stack
-    delete node.stackEntry
-    const { host } = hostWith({
-      PullRequest: ({ query }: Sent) => (query.includes('stack') ? noStack : { data: { repository: { pullRequest: node } } }),
-    })
-    expect(await host.getPullRequest(10)).toMatchObject({ number: 10, labels: [] })
-  })
-
-  test('getPullRequest gives no open-only fields for a merged one', async () => {
-    const node = {
-      ...pullsDone.data.repository.pullRequests.nodes[0]!,
-      isDraft: false, reviewDecision: 'APPROVED', commits: { nodes: [] }, reviewThreads: { nodes: [{ isResolved: false }] },
-      stack: null, stackEntry: null, labels: { nodes: [] },
-    }
-    const { host } = hostWith({ PullRequest: { data: { repository: { pullRequest: node } } } })
-    const pr = (await host.getPullRequest(9))!
-    expect(pr).toMatchObject({ state: 'MERGED', reviewDecision: '' })
+    const pr = (await host.getPullRequest(10))!
+    expect(pr).toMatchObject({ number: 10, state: 'OPEN', labels: ['no-issue'], failingChecks: 0 })
     expect(pr.unresolvedThreads).toBeUndefined()
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.variables).toEqual({ owner: 'o', name: 'r', number: 10 })
+    for (const field of ['statusCheckRollup', 'reviewThreads', 'stack']) expect(sent[0]!.query).not.toContain(field)
   })
 
   test('getPullRequest is undefined for an unknown number', async () => {
     const { host } = hostWith({
-      PullRequest: {
-        data: { repository: { pullRequest: null } },
-        errors: [{ type: 'NOT_FOUND', path: ['repository', 'pullRequest'], message: 'Could not resolve to a PullRequest.' }],
-      },
+      PullRequest: { data: { repository: { pullRequest: null } }, errors: [missing('repository', 'pullRequest')] },
     })
     expect(await host.getPullRequest(404)).toBeUndefined()
+  })
+
+  test.each([
+    ['another failure beside it', [missing('repository', 'pullRequest'), { type: 'FORBIDDEN', path: ['repository', 'pullRequest', 'commits'], message: 'No.' }], 'not-found'],
+    ['a deeper path', [missing('repository', 'pullRequest', 'commits')], 'not-found'],
+    ['a missing repository', [missing('repository')], 'not-found'],
+    ['a refusal alone', [{ type: 'FORBIDDEN', path: ['repository', 'pullRequest'], message: 'No.' }], 'forbidden'],
+  ])('getPullRequest does not hide %s', async (_, errors, kind) => {
+    const { host } = hostWith({ PullRequest: { data: { repository: { pullRequest: null } }, errors } })
+    await expect(host.getPullRequest(1)).rejects.toMatchObject({ kind })
   })
 })
 
@@ -407,6 +437,24 @@ describe('errors', () => {
       expect(error.message).not.toContain(TOKEN)
     },
   )
+
+  test.each([403, 429])('a %i about a secondary rate limit is rate-limit with no header', async status => {
+    const { host } = hostWith({ Repository: () => json({ message: 'You have exceeded a secondary rate limit.' }, status) })
+    expect((await caught(host.readRepository())).kind).toBe('rate-limit')
+  })
+
+  test.each<[string, () => unknown]>([
+    ['no data', () => ({})],
+    ['a null repository', () => ({ data: { repository: null } })],
+    ['not JSON', () => new Response('<html>', { headers: { 'content-type': 'text/html' } })],
+  ])('a success with %s is unexpected', async (_, reply) => {
+    const { host } = hostWith({ Repository: reply, Issues: reply, PullRequest: reply })
+    for (const read of [() => host.readRepository(), () => host.listOpenIssues(), () => host.getPullRequest(1)]) {
+      const error = await caught(read())
+      expect(error).toBeInstanceOf(HostError)
+      expect(error).toMatchObject({ kind: 'other', message: 'GitHub answered something unexpected.' })
+    }
+  })
 
   test('a failed fetch is a network error', async () => {
     const { host } = hostWith({ Repository: () => { throw new TypeError(`fetch failed for ${TOKEN}`) } })

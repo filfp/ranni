@@ -39,26 +39,29 @@ const PULL_FIELDS = `number title body url state headRefName baseRefName isCross
 
 /** What only an open pull request needs, and is expensive for the host to compute. */
 const openFields = (stacks: boolean) => `isDraft reviewDecision
-  commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+  commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes {
     __typename ... on CheckRun { conclusion } ... on StatusContext { state }
   } } } } } }
   reviewThreads(first: 100) { nodes { isResolved } }
   ${stacks ? 'stack { number size baseRefName } stackEntry { position }' : ''}`
 
-const pullsQuery = (operation: string, filter: string, fields: string) =>
+const pullsQuery = (operation: string, filter: string, order: 'CREATED_AT' | 'UPDATED_AT', fields: string) =>
   `query ${operation}($owner: String!, $name: String!, $cursor: String) {
-    ${REPOSITORY} { pullRequests(${filter}, orderBy: { field: UPDATED_AT, direction: DESC }, after: $cursor) { ${PAGE} nodes { ${fields} } } }
+    ${REPOSITORY} { pullRequests(${filter}, orderBy: { field: ${order}, direction: DESC }, after: $cursor) { ${PAGE} nodes { ${fields} } } }
   }`
 
+// By creation, which no update changes, so none moves between pages and is skipped.
 export const openPullRequestsQuery = (stacks: boolean) =>
-  pullsQuery('OpenPullRequests', 'states: OPEN, first: 50', `${PULL_FIELDS} ${openFields(stacks)}`)
+  pullsQuery('OpenPullRequests', 'states: OPEN, first: 50', 'CREATED_AT', `${PULL_FIELDS} ${openFields(stacks)}`)
 
-export const DONE_PULL_REQUESTS_QUERY = pullsQuery('DonePullRequests', 'states: [MERGED, CLOSED], first: 100', PULL_FIELDS)
+// By update, so the read can stop at the first old one. One updated while the pages are read moves to the
+// front, past the cursor, and can be missed until the next run.
+export const DONE_PULL_REQUESTS_QUERY = pullsQuery('DonePullRequests', 'states: [MERGED, CLOSED], first: 100', 'UPDATED_AT', PULL_FIELDS)
 
-export const pullRequestQuery = (stacks: boolean) =>
-  `query PullRequest($owner: String!, $name: String!, $number: Int!) {
-    ${REPOSITORY} { pullRequest(number: $number) { ${PULL_FIELDS} ${openFields(stacks)} labels(first: 100) { nodes { name } } } }
-  }`
+/** Without checks or review threads, which no reader of a single pull request needs. */
+export const PULL_REQUEST_QUERY = `query PullRequest($owner: String!, $name: String!, $number: Int!) {
+  ${REPOSITORY} { pullRequest(number: $number) { ${PULL_FIELDS} labels(first: 100) { nodes { name } } } }
+}`
 
 /** What `$s0` to `$s<count - 1>` name, under the aliases `o0` and so on; null for one the host does not have. */
 export function objectsQuery(count: number): string {
@@ -98,7 +101,7 @@ export interface PullRequestNode {
   // Read for open pull requests only:
   isDraft?: boolean
   reviewDecision?: ReviewDecision | null
-  commits?: { nodes: { commit: { statusCheckRollup: { contexts: { nodes: unknown[] } } | null } }[] }
+  commits?: { nodes: { commit: { statusCheckRollup: { state: string; contexts: { nodes: unknown[] } } | null } }[] }
   reviewThreads?: { nodes: { isResolved: boolean }[] }
   stack?: { number: number; size: number; baseRefName: string } | null
   stackEntry?: { position: number } | null
@@ -131,6 +134,12 @@ export function toComment(node: CommentNode): HostComment {
   return { body: node.body, author: node.author?.login ?? '', trusted: trusted(node), createdAt: node.createdAt, url: node.url }
 }
 
+function failingChecks(node: PullRequestNode): number {
+  const rollup = node.commits?.nodes[0]?.commit.statusCheckRollup
+  // The failing one may be past the contexts that were read; the rollup's state still says so.
+  return countFailingChecks(rollup?.contexts.nodes) || (rollup?.state === 'FAILURE' || rollup?.state === 'ERROR' ? 1 : 0)
+}
+
 export function toPullRequest(node: PullRequestNode): HostPullRequest {
   const open = node.state === 'OPEN'
   const { mergeCommit, stack, stackEntry } = node
@@ -153,7 +162,7 @@ export function toPullRequest(node: PullRequestNode): HostPullRequest {
     ...(mergeCommit ? { mergeCommit: mergeCommit.oid, rewritten: mergeCommit.parents.totalCount < 2 } : {}),
     isDraft: open && node.isDraft === true,
     reviewDecision: (open && node.reviewDecision) || '',
-    failingChecks: open ? countFailingChecks(node.commits?.nodes[0]?.commit.statusCheckRollup?.contexts.nodes) : 0,
+    failingChecks: open ? failingChecks(node) : 0,
     ...(open && node.reviewThreads ? { unresolvedThreads: node.reviewThreads.nodes.filter(t => !t.isResolved).length } : {}),
     ...(open && stack && stackEntry
       ? { stack: { number: stack.number, position: stackEntry.position, size: stack.size, base: stack.baseRefName } }
