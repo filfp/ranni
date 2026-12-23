@@ -31,12 +31,13 @@ describe('fakeHost', () => {
     const host = fakeHost({ issues: [seed] })
     seed.labels.push('seed')
     ;(await host.listOpenIssues())[0]!.labels.push('list')
+    await host.ensureLabel({ name: 'b', color: 'ededed', description: '' })
     const labels = ['b']
     const made = await host.createIssue({ title: 't', body: '', labels })
     labels.push('input')
     made.labels.push('result')
     expect((await host.listOpenIssues()).map(i => i.labels)).toEqual([['a'], ['b']])
-    expect(host.writes[0]!.args).toEqual([{ title: 't', body: '', labels: ['b'] }])
+    expect(host.writes[1]!.args).toEqual([{ title: 't', body: '', labels: ['b'] }])
   })
 
   test('comments are oldest first, and a new one is newer than the seeded ones', async () => {
@@ -70,6 +71,7 @@ describe('fakeHost', () => {
 
   test('a pull request carries its labels only from getPullRequest', async () => {
     const host = fakeHost({ pullRequests: [{ number: 2, labels: ['no-issue'] }] })
+    await host.ensureLabel({ name: 'other', color: 'ededed', description: '' })
     await host.addLabel(2, 'other')
     expect((await host.getPullRequest(2))?.labels).toEqual(['no-issue', 'other'])
     expect((await host.listPullRequests({ limit: 5 })).pullRequests[0]).not.toHaveProperty('labels')
@@ -116,5 +118,49 @@ describe('fakeHost', () => {
     await host.createIssue({ title: 'three', body: '' })
     expect((await host.listOpenIssues()).map(i => i.title)).toEqual(['one', 'three'])
     expect(host.writes).toHaveLength(3)
+  })
+
+  test('refuses a title or body over its limits', async () => {
+    const host = fakeHost({ issues: [{ number: 1 }] })
+    const title = 'x'.repeat(host.limits.title + 1)
+    const body = 'x'.repeat(host.limits.body + 1)
+    const made = await host.createPullRequest(pr)
+    const refused = [
+      () => host.createIssue({ title, body: '' }),
+      () => host.createIssue({ title: 't', body }),
+      () => host.updateBody(1, body),
+      () => host.addComment(1, body),
+      () => host.createPullRequest({ ...pr, head: 'h2', title }),
+      () => host.createPullRequest({ ...pr, head: 'h3', body }),
+      () => host.updatePullRequestBody(made.number, body),
+    ]
+    for (const write of refused) await expect(write()).rejects.toMatchObject({ kind: 'other' })
+    expect(await host.listOpenIssues()).toMatchObject([{ number: 1, body: '' }])
+    expect(await host.listComments(1)).toEqual([])
+    expect((await host.listPullRequests({ limit: 5 })).pullRequests).toMatchObject([{ body: 'B' }])
+    await host.createIssue({ title: 'x'.repeat(host.limits.title), body: 'x'.repeat(host.limits.body) })
+  })
+
+  test('onBranch answers only about the default branch', async () => {
+    const host = fakeHost({ defaultBranch: 'trunk', onBranch: { a: true } })
+    expect([...(await host.onBranch(['a'], 'trunk'))]).toEqual([['a', true]])
+    await expect(host.onBranch(['a'], 'main')).rejects.toMatchObject({ kind: 'other' })
+  })
+
+  test('a label must be seeded on an issue or ensured', async () => {
+    const host = fakeHost({ issues: [{ number: 1, labels: ['seeded'] }, { number: 2 }] })
+    await expect(host.addLabel(2, 'unknown')).rejects.toMatchObject({ kind: 'not-found' })
+    await expect(host.createIssue({ title: 't', body: '', labels: ['unknown'] })).rejects.toMatchObject({ kind: 'not-found' })
+    expect((await host.listOpenIssues()).map(i => i.labels)).toEqual([['seeded'], []])
+    await host.addLabel(2, 'seeded')
+    await host.ensureLabel({ name: 'new', color: 'ededed', description: '' })
+    expect((await host.createIssue({ title: 't', body: '', labels: ['new'] })).number).toBe(3)
+  })
+
+  test('refuses a second open pull request with the same head and base', async () => {
+    const host = fakeHost({ pullRequests: [{ number: 1, state: 'MERGED', head: pr.head, base: pr.base }] })
+    await host.createPullRequest(pr)
+    await expect(host.createPullRequest(pr)).rejects.toMatchObject({ kind: 'other' })
+    await host.createPullRequest({ ...pr, base: 'development' })
   })
 })

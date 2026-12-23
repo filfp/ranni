@@ -301,7 +301,7 @@ test('an unsupported host is named', () =>
 ```
 
 - [ ] **Step 2:** Run `bun test test/resolve.test.ts`. Expected: FAIL, module not found.
-- [ ] **Step 3:** Implement `types.ts` and `resolve.ts`. Ask `ssh -G <host>` only when an SSH host has no dot, and refuse a host starting with `-` before it reaches `ssh`. `ssh.github.com` normalises to `github.com` inside `resolveRepo`. No `origin` is `HostError('no-remote', 'This repository has no origin remote.')`. The registry starts empty; Task 4 adds GitHub.
+- [ ] **Step 3:** Implement `types.ts` and `resolve.ts`. Ask `ssh -G <host>` for every SSH or scp-style remote, since aliases like `github.com-work` are common, and use the host as written when `ssh` is missing or fails; https remotes never ask. Refuse a host starting with `-` before it reaches `ssh`. `ssh.github.com` normalises to `github.com` inside `resolveRepo`. No `origin` is `HostError('no-remote', 'This repository has no origin remote.')`. The registry starts empty; Task 4 adds GitHub.
 - [ ] **Step 4:** Write `hostContract` and run it on `fakeHost`. It covers, each as one test: a created issue is listed as open; a closed one is not listed but `getIssues` returns it as closed; adding a label twice leaves one; removing an absent label succeeds; `ensureLabel` twice succeeds; comments come back oldest first; `updateBody` changes only the body; `getIssues` leaves unknown numbers out.
 - [ ] **Step 5:** Run `bun test && bun run typecheck`. Expected: PASS.
 - [ ] **Step 6:** Commit: `feat(host): a host interface with an in-memory implementation`.

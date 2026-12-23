@@ -61,7 +61,8 @@ export function fakeHost(seed: {
   const comments = new Map(
     Object.entries(given.comments ?? {}).map(([n, list]) => [Number(n), list.map((c, i) => newComment(Number(n), c, i))]),
   )
-  const labels = new Set<string>()
+  const labels = new Set((given.issues ?? []).flatMap(i => i.labels ?? []))
+  const limits = { title: 256, body: 65536 }
 
   const issueAt = (n: number): HostIssue => {
     const issue = issues.get(n)
@@ -70,6 +71,14 @@ export function fakeHost(seed: {
   }
   /** The labels of an issue or a pull request. */
   const labelled = (n: number): { labels: string[]; updatedAt: string } => pullRequests.get(n) ?? issueAt(n)
+  const checkLength = (text: { title?: string; body?: string }) => {
+    for (const field of ['title', 'body'] as const) {
+      if ((text[field]?.length ?? 0) > limits[field]) throw new HostError('other', `The ${field} is over ${limits[field]} characters.`)
+    }
+  }
+  const checkLabel = (name: string) => {
+    if (!labels.has(name)) throw new HostError('not-found', `There is no label ${name}.`)
+  }
   const withoutLabels = ({ labels: _, ...p }: PullRequest): HostPullRequest => p
 
   /** Counts the call, lets `failOn` fail it, and copies what comes out. */
@@ -87,7 +96,7 @@ export function fakeHost(seed: {
 
   return {
     repo,
-    limits: { title: 256, body: 65536 },
+    limits,
     issueUrl: new RegExp(`https://${repo.host.replaceAll('.', '\\.')}/(?<owner>[\\w./-]+)/(?<name>[\\w.-]+)/issues/(?<number>\\d+)`),
     writes,
     readRepository: () => call('readRepository', () => ({ defaultBranch, issuesEnabled: true })),
@@ -108,23 +117,29 @@ export function fakeHost(seed: {
           truncated: done.length > limit,
         }
       }),
-    onBranch: shas =>
+    onBranch: (shas, branch) =>
       call('onBranch', () => {
+        // The seeded answers are about the default branch only.
+        if (branch !== defaultBranch) throw new HostError('other', `fakeHost knows nothing about the branch ${branch}.`)
         const known = given.onBranch ?? {}
         return new Map(shas.flatMap(s => (Object.hasOwn(known, s) ? [[s, known[s]!] as const] : [])))
       }),
     createIssue: input =>
       write('createIssue', [input], () => {
+        checkLength(input)
+        input.labels?.forEach(checkLabel)
         const issue = newIssue({ title: input.title, body: input.body, labels: [...new Set(input.labels)] })
         issues.set(issue.number, issue)
         return issue
       }),
     updateBody: (issue, body) =>
       write('updateBody', [issue, body], () => {
+        checkLength({ body })
         Object.assign(issueAt(issue), { body, updatedAt: now() })
       }),
     addComment: (issue, body) =>
       write('addComment', [issue, body], () => {
+        checkLength({ body })
         const target = issueAt(issue)
         const list = comments.get(issue) ?? []
         const comment = newComment(issue, { body }, list.length)
@@ -139,6 +154,7 @@ export function fakeHost(seed: {
     addLabel: (issue, name) =>
       write('addLabel', [issue, name], () => {
         const target = labelled(issue)
+        checkLabel(name)
         if (target.labels.includes(name)) return
         target.labels.push(name)
         target.updatedAt = now()
@@ -157,13 +173,18 @@ export function fakeHost(seed: {
     getPullRequest: n => call('getPullRequest', () => pullRequests.get(n)),
     createPullRequest: input =>
       write('createPullRequest', [input], () => {
+        checkLength(input)
         const { draft, ...fields } = input
+        if ([...pullRequests.values()].some(p => p.state === 'OPEN' && p.head === fields.head && p.base === fields.base)) {
+          throw new HostError('other', `A pull request from ${fields.head} into ${fields.base} is already open.`)
+        }
         const pullRequest = newPullRequest({ ...fields, isDraft: draft })
         pullRequests.set(pullRequest.number, pullRequest)
         return withoutLabels(pullRequest)
       }),
     updatePullRequestBody: (n, body) =>
       write('updatePullRequestBody', [n, body], () => {
+        checkLength({ body })
         const pullRequest = pullRequests.get(n)
         if (!pullRequest) throw new HostError('not-found', `There is no pull request #${n}.`)
         const at = now()

@@ -25,6 +25,8 @@ export function parseRemote(url: string): RepoRef | undefined {
     const m = SCP.exec(url)
     host = m?.[1]
     path = m?.[2]
+    // `user:token@host/path` without a scheme: its credential would pass for the host or the owner.
+    if (path?.split('/')[0]?.includes('@')) return undefined
   }
   if (!host || !path) return undefined
   const parts = path.replace(/\/+$/, '').replace(/\.git$/, '').split('/').filter(Boolean)
@@ -42,7 +44,14 @@ async function sshHostname(run: Runner, alias: string): Promise<string> {
 /** The repository of the `origin` remote. */
 export async function resolveRepo(run: Runner, cwd: string): Promise<RepoRef> {
   const res = await run('git', ['remote', 'get-url', 'origin'], { cwd })
-  if (res.code !== 0) throw new HostError('no-remote', 'This repository has no origin remote.')
+  if (res.code !== 0) {
+    const reason = res.missing
+      ? 'git is not installed.'
+      : /not a git repository/i.test(res.stderr)
+        ? 'This folder is not in a Git repository.'
+        : 'This repository has no origin remote.'
+    throw new HostError('no-remote', reason)
+  }
   const url = res.stdout.trim()
   const repo = parseRemote(url)
   // The URL is not repeated: it may hold a credential.
@@ -52,7 +61,8 @@ export async function resolveRepo(run: Runner, cwd: string): Promise<RepoRef> {
   if (overSsh) {
     // ssh would read such a name as an option.
     if (host.startsWith('-')) throw new HostError('unsupported', `Ranni refuses the SSH host ${host}: it starts with "-".`)
-    if (!host.includes('.')) host = await sshHostname(run, host)
+    // Any name can be an alias, a dotted one too, and aliases are case-sensitive.
+    host = (await sshHostname(run, host)).toLowerCase()
   }
   return { ...repo, host: host === 'ssh.github.com' ? 'github.com' : host }
 }

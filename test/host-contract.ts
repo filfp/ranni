@@ -35,6 +35,7 @@ export function hostContract(name: string, make: () => Promise<HostService>): vo
     test('removing an absent label succeeds', async () => {
       const host = await make()
       const { number } = await create(host)
+      await host.ensureLabel({ name: 'waiting', color: 'ededed', description: 'A question' })
       await host.removeLabel(number, 'waiting')
       expect((await get(host, number))?.labels).toEqual([])
     })
