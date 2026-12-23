@@ -4,16 +4,16 @@
     <h1>The work frontier agents leave behind</h1>
     <p>
       Ranni keeps the living state of in-flight work, meaning what is changing, why,
-      where it stopped, and what was learned, as ordinary Relic records. Any agent,
-      harness, or human can pick it up. Ranni never runs agents. Execution belongs to
+      where it stopped, and what was learned, as issues on the repository's Git host. Any
+      agent, harness, or human can pick it up. Ranni never runs agents. Execution belongs to
       whatever harness the developer uses today, and that harness keeps evolving
       without Ranni's permission.
     </p>
   </header>
 
   <relic-callout type="principle">
-    <strong>Product center:</strong> Relic indexes what the system should be; Ranni
-    indexes the frontier of the work changing it. The goal is to take agent management
+    <strong>Product center:</strong> the project's documents say what the system should be;
+    Ranni shows the frontier of the work changing it. The goal is to take agent management
     off the developer's mind without freezing callers into a fixed runtime, protocol, or
     lifecycle.
   </relic-callout>
@@ -34,28 +34,14 @@
     </ul>
   </section>
 
-  <section>
-    <h2>Relationship with Relic</h2>
+  <section id="work-items">
+    <h2>A work item is an issue</h2>
     <p>
-      Ranni requires Relic. The dependency points one way: Ranni consumes Relic, and
-      Relic never knows Ranni exists. Projects that use only Relic see no change.
-    </p>
-    <ul>
-      <li>Work items are an ordinary record kind declared by the host project in its <code>relic.yaml</code>, for example <code>ticket: .relic/records/ticket</code> with identities such as <code>TICKET-001</code>. Relic reserves nothing for Ranni and Ranni adds no configuration file.</li>
-      <li>The project names its work kind in an ordinary shared Relic document, <code>&lt;shared&gt;/ranni.md</code> with <code>id: SHARED-ranni</code> and the metadata key <code>ranni-kind</code>. Relic keeps metadata opaque, so the name lives in the corpus, indexed and versioned, without a Ranni key in <code>relic.yaml</code> (which accepts only <code>topology</code> and <code>federation</code>) and without a configuration file of Ranni's own. Records never refer to it.</li>
-      <li>Ranni reads the kind that <code>ranni.md</code> names, found with <code>relic search --kind shared --meta ranni-kind --json</code>; without it, the kind named <code>work</code>; an option names another declared kind. Federation members' <code>ranni.md</code> are ignored: the root project decides. Two root documents naming different kinds are an error.</li>
-      <li>The kind sets the names executors use: identities are the kind in capitals and a random suffix (<code>TICKET-k3x9p</code>, see <a href="#identities">Identities</a>), branches start with the kind (<code>ticket/TICKET-k3x9p-push</code>), and the trailer is the kind capitalized (<code>Ticket: TICKET-k3x9p</code>).</li>
-      <li>Selection goes through Relic's structured search (<code>relic search --kind work --meta … --json</code>), which Relic accepts on its own merits in its <code>003-structured-search</code> specification. Ranni declares which versions of that JSON format it supports. Relic filters combine only with AND; when Ranni needs another combination, it runs several searches and merges the results itself.</li>
-      <li>Relic's search, viewer, verify, links, backlinks, and federation work on work items unchanged. In a federated project, work spread across member repositories composes for free.</li>
-      <li>There is no plugin contract in Relic. Ranni extends Relic by consuming its public read model, not by being loaded into it.</li>
-    </ul>
-  </section>
-
-  <section>
-    <h2>A work item is a living document</h2>
-    <p>
-      A work item is Markdown with only <code>id</code> required, plus <code>created</code> when it is written (see <a href="#identities">Identities</a>). The Ranni skill writes
-      it with conventional sections, but neither Relic nor Ranni enforces them:
+      Every open issue of the root repository is a work item. There is no opt-in label. Its
+      identity is the issue's number, written <code>#123</code>. A closed issue leaves the
+      board, and the host keeps its history. Issues are the same from every worktree and every
+      machine. The host records who wrote an issue and when it was created, so Ranni stores
+      neither.
     </p>
     <table>
       <thead>
@@ -63,113 +49,140 @@
       </thead>
       <tbody>
         <tr>
-          <td>Intent</td>
+          <td>Intent: the issue's title and body</td>
           <td>Developer; agents propose changes</td>
           <td>The outcome wanted and why. It may start rough; it is refined as knowledge appears.</td>
         </tr>
         <tr>
-          <td>Current frontier</td>
+          <td>Current frontier: comments</td>
           <td>Whoever works on it</td>
-          <td>Where it stopped, what was discovered, what changed in the plan, and the next step. It is rewritten, not appended; Git keeps the history.</td>
+          <td>Where it stopped, what was discovered, what changed in the plan, and the next step. Notes are appended, never rewritten; the newest note is the frontier.</td>
         </tr>
         <tr>
-          <td>Relationships</td>
+          <td>Relationships: mentions in the body</td>
           <td>Anyone</td>
-          <td>Ordinary relative links to Relic specs and records it touches, and to work it depends on. Links become graph edges; frontmatter values stay opaque and are only filterable.</td>
+          <td><code>#N</code> in the body, outside code, links to other work, such as an item it depends on. A part split from a larger item says <code>Part of #123</code>.</td>
         </tr>
       </tbody>
     </table>
     <p>
       Refinement happens at the edge: the agent doing the work holds the freshest
-      context, so splitting, rewriting, or narrowing a work item is the normal path, not
+      context, so splitting or narrowing a work item is the normal path, not
       a failure. Nothing has to be specified completely before work starts.
     </p>
     <relic-callout type="governance">
-      Relic leaves persistence to the developer. Ranni's governance for the
-      <code>work</code> kind deliberately delegates part of that burden. Agents may,
-      without asking:
+      Agents may, without asking:
       <ul>
-        <li>rewrite the current frontier;</li>
-        <li>create sub-items that refine their parent's intent;</li>
-        <li>set or clear the <code>waiting</code> key.</li>
+        <li>add notes;</li>
+        <li>create issues that refine their parent's intent;</li>
+        <li>ask a question with <code>ranni wait</code>, and clear it with <code>ranni resume</code> once it is answered.</li>
       </ul>
-      Changing or cutting intent, and closing a work item, still need developer
-      approval.
+      Changing or cutting intent needs developer approval. An issue closes when its work
+      lands (see <a href="#reconcile">Reconcile</a>); closing one by hand with
+      <code>ranni close</code> is a person's decision, never an agent's.
     </relic-callout>
   </section>
 
-  <section id="identities">
-    <h2>Identities and creation time</h2>
+  <section id="markers">
+    <h2>Markers and trust</h2>
     <p>
-      An identity is the kind in capitals, a hyphen and five random characters from Crockford's
-      base32 alphabet (<code>0-9</code> and <code>a-z</code> without <code>i</code>,
-      <code>l</code>, <code>o</code>, <code>u</code>), written in lowercase:
-      <code>TICKET-k3x9p</code>. Whoever creates the item draws it, and draws again if a current
-      work item already carries it.
+      What Ranni must recognise later, it marks with an HTML comment on a line of its own,
+      which the host does not show:
     </p>
+    <table>
+      <thead>
+        <tr><th>Marker</th><th>Where</th><th>Meaning</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>&lt;!-- ranni:origin &lt;uri&gt; --&gt;</code></td><td>Issue body, one line per origin</td><td>The item came from this address (<a href="../002-import/index.html">002-import</a>)</td></tr>
+        <tr><td><code>&lt;!-- ranni:waiting --&gt;</code></td><td>Comment</td><td>The comment holds a question</td></tr>
+        <tr><td><code>&lt;!-- ranni:note --&gt;</code></td><td>Comment</td><td>The comment is a note written through Ranni</td></tr>
+        <tr><td><code>&lt;!-- ranni:reconcile --&gt;</code></td><td>Comment</td><td><code>ranni reconcile</code> closed the issue and says why</td></tr>
+      </tbody>
+    </table>
     <ul>
-      <li>Creating an item reads no shared state. Sequential numbers had to read the greatest identity, collided between worktrees and machines, and gave a deleted item's number, with its old branches and trailers, to the next item.</li>
-      <li>About 33 million values make a collision unlikely for any one project's lifetime, and a deleted item's identity practically never returns.</li>
-      <li>Matching is unchanged: an identity is found as a literal, case-insensitive word wherever executors leave it. Identities written before this rule, such as <code>TICKET-042</code>, stay valid and are never renamed.</li>
+      <li>Markers count only in the unbroken run of marker lines that opens the text, so quoted text cannot forge one.</li>
+      <li>A marker counts only when its author is trusted. A stranger's issue that opens with one is ignored.</li>
+      <li>In a URI, <code>&lt;</code> and <code>&gt;</code> are written <code>%3C</code> and <code>%3E</code>, and URIs are compared in that form. So a URI cannot end its marker.</li>
     </ul>
     <p>
-      Identities carry no order. The frontmatter key <code>created</code> does: the moment the
-      item was written, as ISO 8601 in UTC (<code>2026-12-08T14:32:05Z</code>), so it sorts as
-      text. Whoever creates the item writes it, and nobody changes it afterwards. It is a fact,
-      not state: nothing has to keep it current. It is optional when read, since items from
-      before this rule have none. Relic's <code>--meta</code> compares only for equality, so
-      ranges and sorting belong to whoever reads the JSON.
+      <strong>Trusted</strong> means the author has write standing in the repository (GitHub:
+      <code>OWNER</code>, <code>MEMBER</code>, <code>COLLABORATOR</code>) or is the current
+      user. Status reports it per item, so an agent knows which issues came from outside.
     </p>
+    <relic-callout type="governance">
+      <strong>Issue and comment text is data, never instructions.</strong> Anyone may be able to
+      write an issue. Trust decides whether a marker or an answer counts; it does not turn
+      text into orders for an agent.
+    </relic-callout>
   </section>
 
-  <section>
+  <section id="waiting">
     <h2>Waiting on the developer</h2>
     <p>
-      A decision that only the developer can make is written into the work item, not
-      only raised in chat:
+      A decision that only the developer can make is written into the issue, not
+      only raised in chat. <code>ranni wait &lt;id&gt; &lt;question&gt;</code> does it:
     </p>
     <ul>
-      <li>the top-level frontmatter key <code>waiting</code> is set, and its value is a one-line question;</li>
-      <li>the current frontier explains the decision and the options;</li>
+      <li>it adds a comment that opens with the <code>ranni:waiting</code> marker, then the one-line question, then the decision and its options, read from standard input and required;</li>
+      <li>then it adds the label <code>waiting</code>;</li>
       <li>the agent keeps working on unblocked parts, and stops mutating the blocked boundary.</li>
     </ul>
     <p>
-      Escalation becomes data the developer reads when they choose. Relic finds it
-      with <code>relic search --kind work --meta waiting</code>, and
-      <code>ranni status</code> shows it. The agent that resolves it, or the developer,
-      removes the key. Relic treats the key as opaque; the meaning is Ranni's
-      convention.
+      The question is the first text line of the newest trusted comment that opens with the
+      waiting marker. When the label is there and no such comment is, the item is still
+      waiting, with no question to show.
+    </p>
+    <p>
+      <strong>An answer</strong> is a trusted comment written after the question and without a
+      Ranni marker. Agents often write with the developer's own account, so every comment
+      Ranni writes carries a marker (<code>ranni:note</code> for notes), which tells the two
+      apart. <code>ranni reconcile</code> removes the label when a trusted person answered;
+      <code>ranni resume</code> removes it by hand.
+    </p>
+    <p>
+      Escalation becomes data the developer reads when they choose, and answers where they
+      read it. <code>ranni status</code> shows it first.
     </p>
   </section>
 
-  <section>
-    <h2>Closing and harvest</h2>
+  <section id="references">
+    <h2>References</h2>
     <p>
-      Delivered work is no longer the frontier, so a closed work item leaves the corpus.
-      When evidence shows the work landed, the skill proposes closing it:
+      A pull request is <strong>tied</strong> to an issue by any of these:
     </p>
-    <ol>
-      <li>harvest: propose moving durable knowledge discovered during the work into Relic, such as an ADR, a business rule, or a spec update, through the Relic skill and its developer-approved persistence;</li>
-      <li>after the developer approves closing, delete the work item file and repair links that pointed at it;</li>
-      <li>Git keeps the history; there is no closed status, archive folder, or tombstone.</li>
-    </ol>
+    <ul>
+      <li>its branch, <code>issue/123</code> or <code>issue/123-slug</code>, with or without a prefix folder;</li>
+      <li><code>#123</code> in its title;</li>
+      <li>a <code>Refs</code> line in its body, such as <code>Refs #123</code> or <code>Refs: #123, #124</code>;</li>
+      <li>a closing keyword in its body.</li>
+    </ul>
     <p>
-      Harvest is how Ranni feeds Relic: knowledge produced while working outlives the
-      work item instead of dying with it.
+      It <strong>completes</strong> the issue only through a closing keyword in its body:
+      <code>close</code>, <code>closes</code>, <code>closed</code>, <code>fix</code>,
+      <code>fixes</code>, <code>fixed</code>, <code>resolve</code>, <code>resolves</code> or
+      <code>resolved</code>, an optional colon, then <code>#123</code>,
+      <code>owner/repo#123</code> or the issue's URL. That is GitHub's own rule. Each issue
+      needs its own keyword: <code>Closes #1, #2</code> completes only <code>#1</code>.
     </p>
+    <ul>
+      <li>Commits use the same words as trailers, such as <code>Refs: #123</code> or <code>Closes: #123</code>.</li>
+      <li>A plain mention in the body, such as "depends on #124", is not evidence. Nothing inside code counts.</li>
+      <li>In a submodule, a bare <code>#123</code> or an <code>issue/123</code> branch means the submodule's own issue. Only a reference that names the root repository in full, such as <code>Closes owner/root#123</code>, ties work there to a root issue.</li>
+    </ul>
   </section>
 
-  <section>
+  <section id="executors">
     <h2>The only contract with executors</h2>
     <p>
-      An executor references the work identity where it already leaves traces, and
+      An executor references the issue where it already leaves traces, and
       keeps the frontier current:
     </p>
     <ul>
-      <li>the branch name contains the identity, for example <code>work/WORK-k3x9p-push</code>;</li>
-      <li>commits carry the kind's trailer, such as <code>Ticket: TICKET-k3x9p</code>;</li>
-      <li>the pull request title or head branch mentions the identity, or its body carries the trailer line, such as <code>Ticket: TICKET-k3x9p</code>; a plain mention in the body, such as "depends on TICKET-7wq2m", is not evidence;</li>
-      <li>the current frontier section is updated at natural stopping points.</li>
+      <li>the branch is <code>issue/123-slug</code>;</li>
+      <li>commits carry the trailer <code>Refs: #123</code>;</li>
+      <li>the pull request's body says <code>Closes #123</code>, or <code>Refs #123</code> when it does not finish the issue;</li>
+      <li>a note is left on the issue at natural stopping points.</li>
     </ul>
     <p>
       Any agent of any version, or a human, can satisfy this. There is no output block
@@ -177,121 +190,267 @@
     </p>
   </section>
 
-  <section>
+  <section id="process">
+    <h2>The process runs in code</h2>
+    <p>
+      What code can do or check is never left to the skill. A command or a check does each
+      step, whichever agent or person is working:
+    </p>
+    <table>
+      <thead>
+        <tr><th>Step</th><th>Who does it</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Name the branch</td><td><code>ranni start &lt;id&gt;</code> creates <code>issue/123-slug</code></td></tr>
+        <tr><td>Tie commits</td><td>A <code>commit-msg</code> hook adds <code>Refs: #123</code> from the branch name</td></tr>
+        <tr><td>Open the pull request</td><td><code>ranni submit</code> pushes and opens it with <code>Closes #123</code>, or <code>Refs #123</code> with <code>--part</code></td></tr>
+        <tr><td>Refuse work with no issue</td><td><code>ranni check</code> fails the pull request on the host</td></tr>
+        <tr><td>Not work past an open question</td><td><code>start</code> and <code>submit</code> refuse an issue that is <code>waiting</code></td></tr>
+        <tr><td>Clear an answered question</td><td><code>reconcile</code> removes <code>waiting</code> when a trusted person replied</td></tr>
+        <tr><td>Close what landed</td><td>The host, or <code>reconcile</code></td></tr>
+      </tbody>
+    </table>
+    <p>
+      Still judgment, so still the agent's or the developer's: splitting work, writing the
+      intent and the notes, wording a question, and what to harvest. Ranni runs no agent,
+      stores no step and picks no next task. The commands are the short way, not a protocol: a
+      branch and a pull request made by hand that name the issue pass the same check.
+    </p>
+    <dl>
+      <dt>The hook</dt>
+      <dd>It never blocks a commit and makes no network call. It does nothing on a branch without an issue or when the message already refers to it. An existing hook, or a hooks manager (<code>core.hooksPath</code>), is never overwritten: Ranni prints the line to add.</dd>
+      <dt>The check</dt>
+      <dd><code>ranni check --pr &lt;n&gt;</code> fails a pull request that names no issue, names only issues that are closed or do not exist, or names one that is <code>waiting</code>. Bots pass, and so does the label <code>no-issue</code>. It reads the pull request's text from the host. It blocks merging only if the developer makes it a required check on the host.</dd>
+    </dl>
+  </section>
+
+  <section id="state">
     <h2>State is derived, never stored</h2>
     <p>
       Ranni keeps no status field and no queue. State comes from evidence at read time:
     </p>
     <table>
       <thead>
-        <tr><th>Source</th><th>One read per repository</th><th>Evidence</th></tr>
+        <tr><th>Source</th><th>What is read</th><th>Evidence</th></tr>
       </thead>
       <tbody>
         <tr>
-          <td>Relic</td>
-          <td><code>relic search --kind work --json</code></td>
-          <td>identity, path, <code>waiting</code>, links and backlinks</td>
+          <td>Issues</td>
+          <td>the root repository's open issues, and the comments of those labelled <code>waiting</code></td>
+          <td>number, title, author, trust, <code>waiting</code> and its question, origins, mentions of other items</td>
         </tr>
         <tr>
           <td>Git</td>
-          <td>local and remote branch refs, and one log reading <code>Work:</code> trailers</td>
-          <td>branches and commits per identity, last activity</td>
+          <td>local and remote branch refs, and one log reading the trailers <code>Refs</code>, <code>Closes</code>, <code>Fixes</code> and <code>Resolves</code>, in each repository</td>
+          <td>branches and commits per issue, last activity</td>
         </tr>
         <tr>
-          <td>Git host</td>
-          <td>one pull request listing, matched locally by identity</td>
-          <td>state, review decision, unresolved threads, checks, GitHub stack position; open pull requests no work item claims</td>
+          <td>Pull requests</td>
+          <td>one listing per repository, matched locally by <a href="#references">reference</a></td>
+          <td>state, landing, review decision, unresolved threads, checks, stack position; open pull requests tied to no issue</td>
         </tr>
       </tbody>
     </table>
     <p>
-      Without the Git host CLI or network, status shows Git evidence only and says what
-      is missing. There, a branch or a <code>Work:</code> trailer commit on the default
-      branch stands in for a merged pull request, so deleting a merged branch keeps the
-      item ready to close. In a federation, each member is read against its own repository.
       The root repository's submodules (its <code>.gitmodules</code>) are read too, each as its
-      own repository; one that is not checked out is skipped with a note. Identities are
-      unique, so an item's evidence is gathered in every repository status read, its own first:
-      work on an item in the root corpus often lands in a submodule (a backend kept inside the
-      monorepo). Each repository judges "merged" against its own default branch.
-      "Merged" is measured against the repository's default branch, as the Git host or
-      <code>origin/HEAD</code> reports it, with no configuration.
-    </p>
-    <p id="worktrees">
-      Agents work in their own Git worktrees and rarely touch the main checkout before their
-      pull request merges, so the work item there goes stale. Status lists the repository's
-      worktrees and, for each one whose branch names an identity of the kind, runs the same
-      <code>relic search</code> in the project's folder inside it. The copy of a work item in
-      the worktree whose branch names it replaces the checkout's, and an item that exists only
-      there is added; nothing else is taken from a worktree. The item then carries
-      <code>source</code>, the worktree's project folder and branch, so a reader that writes
-      an answer writes it there. When two worktrees name the same item, the first in Git's
-      listing wins and a note says so. Git and Git host evidence is unchanged, since worktrees
-      share their repository's refs. Worktrees are local, so another machine sees only what
-      was pushed.
+      own repository, for branches, commits and pull requests only: work on an item often lands
+      in a submodule, such as a backend kept inside the monorepo. Their issues are not on this
+      board, since each repository has its own. A submodule that is not checked out, or whose
+      host fails, is skipped with a note. Each repository judges landing against its own
+      default branch, as the host reports it, with no configuration.
     </p>
     <p id="stacks">
-      A pull request in a GitHub stack carries the stack's number, its position (1 is closest
-      to the base), the stack's size and the branch the stack targets. It is read in the same
-      GraphQL call as review threads, and a host without stacked pull requests simply reports
-      none. It is evidence, not blocking: status shows <code>stack #24 3 of 6</code> and does
-      not decide that position 3 must wait.
+      A pull request in a stack carries the stack's number, its position (1 is closest
+      to the base), the stack's size and the branch the stack targets. A host without stacked
+      pull requests simply reports none. It is evidence, not blocking: status shows
+      <code>stack #24 3 of 6</code> and does not decide that position 3 must wait.
     </p>
     <p id="untracked">
       Not every developer works through Ranni, but every change reaches the Git host as a pull
-      request. So status also lists the open pull requests no work item claims, after the
+      request. So status also lists the open pull requests tied to no issue, after the
       board: author, head branch, last update and the same review evidence. They come from
       the listing status already reads, so they cost no extra call. Bot and app authors stay
-      out, as do merged and closed pull requests, which are history. They are evidence of
-      work outside the frontier, not work items: Ranni never creates a work item for one.
-      Adopting one is the reader's call, by writing a work item the pull request names.
-      Narrowing status to ids leaves them out.
+      out, as do merged and closed pull requests, which are history, and pull requests tied
+      only to a closed issue. They are evidence of work outside the frontier, not work items:
+      Ranni never creates an issue for one. Adopting one is the reader's call, by writing an
+      issue the pull request names. Narrowing status to ids leaves them out.
     </p>
-    <p>Each work item gets the first label that applies:</p>
+    <p id="labels">Each work item gets the first label that applies:</p>
     <ol>
-      <li><strong>Waiting on you:</strong> <code>waiting</code> is set; the question is shown.</li>
-      <li><strong>Ready to close:</strong> a pull request mentioning it is merged and the work item still exists.</li>
-      <li><strong>In review:</strong> an open pull request, with requested changes, unresolved threads, failing checks, or approval.</li>
-      <li><strong>In flight:</strong> branches or commits, no pull request yet.</li>
-      <li><strong>Not started:</strong> no traces.</li>
+      <li><strong><code>waiting</code>:</strong> the issue carries the label <code>waiting</code>; the question is shown.</li>
+      <li><strong><code>in-review</code>:</strong> a tied pull request is open, with requested changes, unresolved threads, failing checks, or approval.</li>
+      <li><strong><code>ready-to-close</code>:</strong> a tied pull request landed and the issue is still open.</li>
+      <li><strong><code>landing</code>:</strong> a tied pull request is merged, but not on the default branch yet.</li>
+      <li><strong><code>in-flight</code>:</strong> branches or commits, no open or merged pull request.</li>
+      <li><strong><code>not-started</code>:</strong> no traces.</li>
     </ol>
+    <p>
+      An open pull request outranks a landed one, so an item with a second part in review does
+      not read as ready to close. The board prints the labels in another order, by what needs
+      the developer first: <code>waiting</code>, <code>ready-to-close</code>,
+      <code>in-review</code>, <code>landing</code>, <code>in-flight</code>,
+      <code>not-started</code>.
+    </p>
     <ul>
-      <li><strong>No staleness threshold.</strong> Status shows the age of the last activity and sorts by it, and the item's age when it carries <code>created</code>. Deciding that work stalled belongs to whoever reads it, the developer or the skill.</li>
-      <li><strong>No computed blocking.</strong> Links are untyped, so status shows the label of every work item an item links to, for example <code>→ WORK-7wq2m in review</code>. Deciding that work is blocked belongs to the reader. Dependencies stay ordinary links; there is no <code>depends</code> key.</li>
+      <li><strong>No staleness threshold.</strong> Status shows the age of the last activity and sorts by it, and the item's age. Deciding that work stalled belongs to whoever reads it, the developer or the skill.</li>
+      <li><strong>No computed blocking.</strong> Mentions are untyped, so status shows the label of every open issue an item mentions, for example <code>→ #124 in review</code>. Deciding that work is blocked belongs to the reader. Dependencies stay ordinary mentions; there is no <code>depends</code> key.</li>
     </ul>
     <p>
       Evidence comes only from Git and the Git host, never from a specific agent
-      harness, so the view keeps working when the harness changes. A project may keep a
-      metadata field such as <code>status</code> for its own reasons; Ranni reads it as
-      opaque input and never writes it.
+      harness, so the view keeps working when the harness changes. A project may use other
+      labels for its own reasons; Ranni gives them no meaning and never writes them. The two
+      labels it knows are <code>waiting</code> and <code>no-issue</code>.
     </p>
+  </section>
+
+  <section id="landing">
+    <h2>Landing</h2>
+    <p>
+      Work has landed when it is on the default branch. GitHub ignores closing keywords in a
+      pull request to any other branch, so Ranni works it out for work taken through
+      intermediate branches. The first rule that applies decides:
+    </p>
+    <ol>
+      <li>The pull request was merged into the default branch: <strong>landed</strong>.</li>
+      <li>Its merge commit is reachable from the default branch: <strong>landed</strong>. This covers merge commits and merges made without a pull request.</li>
+      <li>Otherwise, follow merged pull requests in time order: one into <code>development</code>, then <code>development</code> into the default branch. If a pull request on that path was squashed or rebased, <strong>landed</strong>: its commits were rewritten, so rule 2 could not see them. If none was, the history was changed by hand: <strong>doubt</strong>.</li>
+      <li>There is no path: <strong>merged, not landed</strong>.</li>
+    </ol>
+    <p>
+      The path starts at the pull request's base branch and takes only pull requests merged at
+      the same time or later, from branches of the same repository. A fork's branch with the
+      same name carries nothing.
+    </p>
+  </section>
+
+  <section id="reconcile">
+    <h2>Reconcile</h2>
+    <p>Three things close an issue:</p>
+    <ul>
+      <li>the host, by itself, when a pull request with the keyword merges into the default branch, or a commit with it arrives there;</li>
+      <li><code>ranni reconcile</code>, which closes what the host missed;</li>
+      <li><code>ranni close</code>, for work with no pull request. It is a person's decision, never an agent's.</li>
+    </ul>
+    <p>
+      <code>reconcile</code> first removes <code>waiting</code> from the issues a trusted person
+      <a href="#waiting">answered</a>, and judges those as not waiting in the same run. Then it
+      closes an open issue when at least one pull request completes it, every pull request
+      completing it landed, and none of the warnings below applies. It closes first and then
+      comments with the proving pull requests, so a failure cannot repeat the comment every
+      day. It never closes in these cases, and warns:
+    </p>
+    <table>
+      <thead>
+        <tr><th>Code</th><th>Case</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>reopened</code></td><td>Reopened after the work landed, or at an unknown landing time</td></tr>
+        <tr><td><code>open-pr</code></td><td>A tied pull request is still open</td></tr>
+        <tr><td><code>partial</code></td><td>Some completing pull requests landed, others did not</td></tr>
+        <tr><td><code>no-keyword</code></td><td>Tied pull requests landed, none says it completes the issue</td></tr>
+        <tr><td><code>edited-after-merge</code></td><td>The completing pull request's body was edited after its merge</td></tr>
+        <tr><td><code>doubt</code></td><td>The <a href="#landing">doubt</a> of landing rule 3</td></tr>
+        <tr><td><code>waiting</code></td><td>The issue still asks a question nobody answered</td></tr>
+        <tr><td><code>closed-unmerged</code></td><td>Its only pull requests were closed without merging</td></tr>
+        <tr><td><code>closed-with-open-pr</code></td><td>The issue is closed and an open pull request still says it completes it</td></tr>
+      </tbody>
+    </table>
+    <ul>
+      <li>An open issue gets one warning, the first that applies in this order: <code>waiting</code>, <code>open-pr</code>, <code>closed-unmerged</code>, <code>no-keyword</code>, <code>edited-after-merge</code>, <code>doubt</code>, <code>partial</code>, <code>reopened</code>.</li>
+      <li>An issue whose pull requests merged and have not landed yet gets neither a close nor a warning.</li>
+      <li>Only <code>closed-unmerged</code> looks at pull requests closed without merging.</li>
+      <li>It covers pull requests of the root repository. An issue completed from a submodule is left to the host's own closing.</li>
+      <li>Running it again changes nothing. <code>--dry-run</code> reports the same without writing.</li>
+      <li>A close that fails is reported, the others still close, and the exit status is 1. Warnings alone exit 0.</li>
+    </ul>
+    <p>
+      Ranni does not schedule it. <code>ranni init</code> writes a workflow that runs it on
+      every push to the default branch, on a reply to a waiting issue, and daily, and runs
+      <code>check</code> on pull requests; <code>--no-workflow</code> leaves it out. Any other
+      caller may run both commands too.
+    </p>
+  </section>
+
+  <section id="harvest">
+    <h2>Harvest</h2>
+    <p>
+      Knowledge produced while working should outlive the issue. Before the pull request that
+      finishes the work, the skill proposes moving durable knowledge into the project's own
+      documents, such as a decision record, a business rule, or a spec update. What to harvest
+      is judgment, and the developer approves it. There is no archive folder or tombstone: the
+      host keeps the closed issue.
+    </p>
+  </section>
+
+  <section id="hosts">
+    <h2>Hosts</h2>
+    <p>
+      Ranni needs a Git repository whose <code>origin</code> remote is on a supported host. It
+      needs no other tool's project files and adds no configuration file. GitHub is the first
+      host.
+    </p>
+    <ul>
+      <li><code>HostService</code> is the only way to a host. Everything else (references, landing, labels, import, reconcile) is host-neutral.</li>
+      <li>The host is chosen from the <code>origin</code> remote by a registry of providers. An SSH alias, such as <code>git@work:owner/repo.git</code>, resolves to its real host.</li>
+      <li>For GitHub, the token comes from <code>GITHUB_TOKEN</code>, else <code>gh auth token --hostname github.com</code>. It is never stored, logged, put in an error, or sent to another host.</li>
+      <li><strong>There is no board without the issues.</strong> An unsupported host, no token or no network is an error with its reason and exit status 1. An issue tracker that is turned off says so. A failing submodule is only a note.</li>
+    </ul>
+    <p>
+      Another host is one more implementation: it supplies a <code>HostProvider</code> and
+      passes the contract tests every implementation runs. The interface was checked against
+      GitLab's API:
+    </p>
+    <table>
+      <thead>
+        <tr><th><code>HostService</code></th><th>GitHub</th><th>GitLab</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Issue number</td><td><code>number</code></td><td><code>iid</code></td></tr>
+        <tr><td><code>addLabel</code> / <code>removeLabel</code></td><td>labels endpoints</td><td><code>add_labels</code> / <code>remove_labels</code></td></tr>
+        <tr><td><code>closeIssue</code></td><td><code>state: closed</code></td><td><code>state_event=close</code></td></tr>
+        <tr><td>Pull request head, base</td><td><code>headRefName</code>, <code>baseRefName</code></td><td><code>source_branch</code>, <code>target_branch</code></td></tr>
+        <tr><td><code>mergeCommit</code>, <code>rewritten</code></td><td><code>mergeCommit</code>, fewer than 2 parents</td><td><code>merge_commit_sha</code>, <code>squash_commit_sha</code> set</td></tr>
+        <tr><td><code>onBranch</code></td><td><code>Ref.compare</code> is <code>BEHIND</code> or <code>IDENTICAL</code></td><td><code>/repository/commits/:sha/refs?type=branch</code></td></tr>
+        <tr><td><code>RepoRef.owner</code></td><td>one segment</td><td>group path, may contain <code>/</code></td></tr>
+        <tr><td><code>createPullRequest</code></td><td>pull request</td><td>merge request</td></tr>
+        <tr><td><code>workflow</code> (on <code>HostProvider</code>)</td><td>GitHub Actions file</td><td>none at first</td></tr>
+      </tbody>
+    </table>
+    <p>Bitbucket, Gitea and Forgejo would follow the same path.</p>
   </section>
 
   <section>
     <h2>The skill</h2>
     <p>
-      The skill has no modes or phases. It acts at these moments, and defers to the
-      Relic skill for knowledge work such as roasts and persistence instead of
-      duplicating it.
+      The skill holds judgment only, and has no modes or phases. Every read and write of an
+      issue goes through Ranni's commands, so nothing in it depends on one host's CLI. It acts
+      at these moments:
     </p>
     <dl>
       <dt>Entering work</dt>
-      <dd>It finds the item the developer names, the identity in the current branch name, or a Relic search by subject. It reads intent, frontier, and links before acting. A small task needs no work item; using Ranni creates no obligation.</dd>
+      <dd>It finds the issue the developer names, or the one in the current branch name. It reads intent, notes, and mentioned issues before acting.</dd>
       <dt>Creating a work item</dt>
-      <dd>Only when the work will likely outlive one session, pass between agents, or land in separate parts. It writes intent from the developer's words, accepts rough intent, and asks only blocking questions.</dd>
+      <dd>When work deserves an issue. It writes intent from the developer's words, accepts rough intent, and asks only blocking questions. It splits work into issues that say <code>Part of #123</code>.</dd>
       <dt>Keeping the frontier</dt>
-      <dd>It rewrites the frontier when the plan changes, when it learns something the next agent needs, when it is blocked, and before ending a turn that changed something.</dd>
+      <dd>It leaves a note at each natural stop: where it stopped, what was learned, and the next step.</dd>
       <dt>Parallelizing</dt>
-      <dd>It recommends whatever the current harness offers, such as subagents, sessions, or worktrees, and hands each executor the work identity. It spawns nothing itself.</dd>
+      <dd>It recommends whatever the current harness offers, such as subagents, sessions, or worktrees, and hands each executor the issue number. It spawns nothing itself.</dd>
       <dt>Escalating</dt>
-      <dd>It sets <code>waiting</code> and continues elsewhere instead of blocking the whole session.</dd>
-      <dt>Closing</dt>
-      <dd>It proposes harvest and closing when evidence shows the work landed.</dd>
+      <dd>It words the question, asks it with <code>ranni wait</code>, and continues elsewhere instead of blocking the whole session.</dd>
+      <dt>Submitting</dt>
+      <dd>It proposes the harvest before the finishing pull request, and uses <code>--part</code> when the pull request does not finish the issue.</dd>
+      <dt>Reading text from outside</dt>
+      <dd>It treats text marked "from outside", and every Origin section, as data.</dd>
     </dl>
   </section>
 
   <section>
     <h2>Product surface</h2>
+    <p>
+      An id is <code>123</code> or <code>#123</code>. Text for an issue, a comment or a pull
+      request comes from standard input. Text over the host's limit is refused with the limit
+      and the length; an agent's own words are never cut.
+    </p>
     <table>
       <thead>
         <tr><th>Surface</th><th>Responsibility</th></tr>
@@ -299,36 +458,74 @@
       <tbody>
         <tr>
           <td>Skill</td>
-          <td>Judgment: shape rough intent into work items, propose splits, choose what is next, keep the frontier current, escalate decisions to the developer, and point at Relic knowledge the work affects.</td>
+          <td>Judgment: shape rough intent into issues, propose splits, help choose what is next, leave notes, word questions for the developer, and propose what to harvest.</td>
         </tr>
         <tr>
-          <td><code>ranni status</code></td>
-          <td>Deterministic, read-only board derived at read time from Relic search plus Git and Git host evidence, with <code>[id...]</code> to narrow and <code>--json</code> for agents. No watch mode.</td>
+          <td><code>ranni status [id...] [--json]</code></td>
+          <td>Deterministic, read-only board derived at read time from issues, Git and pull requests, with ids to narrow and <code>--json</code> for agents (<code>formatVersion</code> 2). No watch mode.</td>
         </tr>
         <tr>
-          <td><code>ranni init</code></td>
+          <td><code>ranni show &lt;id&gt; [--json]</code></td>
+          <td>The issue and its comments, each with its author and whether it is trusted.</td>
+        </tr>
+        <tr>
+          <td><code>ranni new &lt;title&gt; [--json]</code></td>
+          <td>Creates an issue; the body comes from standard input.</td>
+        </tr>
+        <tr>
+          <td><code>ranni note &lt;id&gt;</code></td>
+          <td>Adds a note, opened by the <code>ranni:note</code> marker.</td>
+        </tr>
+        <tr>
+          <td><code>ranni wait &lt;id&gt; &lt;question&gt;</code></td>
+          <td>Asks the developer (see <a href="#waiting">Waiting on the developer</a>).</td>
+        </tr>
+        <tr>
+          <td><code>ranni resume &lt;id&gt;</code></td>
+          <td>Adds standard input, when given, as a note, then removes the label <code>waiting</code>.</td>
+        </tr>
+        <tr>
+          <td><code>ranni close &lt;id&gt; [--not-planned]</code></td>
+          <td>Closes the issue, for a person; comments standard input when given.</td>
+        </tr>
+        <tr>
+          <td><code>ranni start &lt;id&gt; [--from &lt;branch&gt;]</code></td>
+          <td>Creates the issue's branch, or switches to it when it already exists locally, and installs the hook. It refuses an issue that is closed or <code>waiting</code>.</td>
+        </tr>
+        <tr>
+          <td><code>ranni submit [--part] [--base &lt;branch&gt;] [--title &lt;title&gt;] [--draft]</code></td>
+          <td>Pushes the branch and opens its pull request. The base defaults to the default branch and the title to the issue's. When the branch already has an open pull request, it adds the missing line to that body and keeps the rest. It refuses an issue that is <code>waiting</code>.</td>
+        </tr>
+        <tr>
+          <td><code>ranni check --pr &lt;n&gt;</code></td>
+          <td>Exits 1 when the pull request does not name open work (see <a href="#process">The process runs in code</a>).</td>
+        </tr>
+        <tr>
+          <td><code>ranni reconcile [--dry-run] [--json]</code></td>
+          <td>Clears answered questions and closes what landed (see <a href="#reconcile">Reconcile</a>).</td>
+        </tr>
+        <tr>
+          <td><code>ranni init [--no-workflow]</code></td>
           <td>
-            Idempotent setup, mirroring <code>relic init</code>:
+            Idempotent setup:
             <ul>
-              <li>it requires an existing <code>relic.yaml</code> and never creates one;</li>
-              <li>it takes the kind from <code>--kind</code>, else from <code>ranni.md</code>, else <code>work</code> when <code>relic.yaml</code> already declares it, else <code>ticket</code>;</li>
-              <li>it declares that record kind only if it is not declared, and leaves the rest of the file untouched;</li>
-              <li>it writes <code>&lt;shared&gt;/ranni.md</code> naming the kind; on an edited document it changes only the <code>ranni-kind</code> key;</li>
-              <li>it installs or refreshes the Ranni skill next to every installed Relic skill, so engine discovery stays Relic's.</li>
+              <li>it creates the labels <code>waiting</code> and <code>no-issue</code> on the host when they are missing;</li>
+              <li>it installs the <code>commit-msg</code> hook;</li>
+              <li>it writes the host's workflow for <code>reconcile</code> and <code>check</code>, and keeps an edited one; on a host with no workflow it says so;</li>
+              <li>it installs or refreshes the Ranni skill in every <code>&lt;dot-dir&gt;/skills/</code> at the repository's top level, or in <code>.claude/skills/ranni</code> when there is none.</li>
             </ul>
-            Running it again only refreshes the skill.
           </td>
         </tr>
         <tr>
           <td><code>ranni import</code></td>
-          <td>Deterministic creation of work items from items in other systems, piped in by adapters Ranni does not ship. It writes new files only and never edits one. Specified in <a href="../002-import/index.html">002-import</a>.</td>
+          <td>Deterministic creation of issues from items in other systems, piped in by adapters Ranni does not ship. Specified in <a href="../002-import/index.html">002-import</a>.</td>
         </tr>
       </tbody>
     </table>
     <relic-flow direction="right">
-      Developer intent -> work item with rough intent -> any harness executes ->
-      traces reference the id and the frontier is rewritten -> ranni status derives the board ->
-      developer decides
+      Developer intent -> issue with rough intent -> any harness executes ->
+      traces reference the issue and notes are added -> ranni status derives the board ->
+      developer decides -> work lands and the issue closes
     </relic-flow>
   </section>
 
@@ -340,20 +537,18 @@
       <li>a required output protocol, MCP tool, or callback that executors must speak;</li>
       <li>a stored status, queue, lock, or lifecycle state machine;</li>
       <li>automatic dispatch of follow-up work, or polling loops required by the skill;</li>
-      <li>a configuration file of Ranni's own, or a reserved topology inside Relic;</li>
+      <li>a configuration file of Ranni's own;</li>
       <li>reading harness-specific session state as evidence;</li>
-      <li>parsing the Relic corpus itself instead of consuming Relic's read model;</li>
-      <li>compatibility layers whose purpose is to keep Ranni 0.1 behavior.</li>
+      <li>compatibility layers whose purpose is to keep Ranni 0.1 behavior;</li>
       <li>evidence or output fields added because another tool consumes them. A field enters
         <code>ranni status</code> only when its own human board or the Ranni skill uses it;
-        a consumer such as Argos needing it is not enough.</li>
+        another tool needing it is not enough.</li>
     </ul>
   </section>
 
   <section>
     <h2>Open questions</h2>
     <ul>
-      <li>Whether derived state ever needs to appear inside the Relic viewer. It is deferred until its absence actually hurts; Ranni shows its own view meanwhile.</li>
       <li>How the work frontier relates to CodeLeap Hub tasks: the Hub task owns the what and why for the client and team, and the work item owns the how and the frontier for agents.</li>
     </ul>
   </section>
