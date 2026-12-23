@@ -38,7 +38,9 @@ async function git(deps: Deps, args: string[], failed: string): Promise<string> 
 }
 
 /** Switches to the issue's branch, the one here or the one on origin as last fetched, and else creates it. */
-async function switchToBranch(deps: Deps, issue: HostIssue, from?: string): Promise<{ branch: string; created: boolean }> {
+async function switchToBranch(
+  deps: Deps, host: HostService, issue: HostIssue, from?: string,
+): Promise<{ branch: string; created: boolean; from?: string }> {
   const refs = await git(
     deps,
     ['for-each-ref', '--sort=-committerdate', '--format=%(HEAD)%09%(refname)%09%(symref)', 'refs/heads', 'refs/remotes/origin'],
@@ -46,10 +48,12 @@ async function switchToBranch(deps: Deps, issue: HostIssue, from?: string): Prom
   )
   const local: { name: string; current: boolean }[] = []
   const remote: string[] = []
+  const locals = new Set<string>()
   for (const line of refs.split('\n')) {
     const [head, ref = '', symref] = line.split('\t')
     if (symref) continue
     const name = ref.replace(/^refs\/(heads|remotes\/origin)\//, '')
+    if (ref.startsWith('refs/heads/')) locals.add(name)
     if (branchIssue(name) !== issue.number) continue
     if (ref.startsWith('refs/heads/')) local.push({ name, current: head === '*' })
     else remote.push(name)
@@ -63,15 +67,37 @@ async function switchToBranch(deps: Deps, issue: HostIssue, from?: string): Prom
   const theirs = remote[0]
   if (theirs) return to(theirs, ['-c', theirs, '--track', `origin/${theirs}`], false)
   const branch = branchFor(issue)
+  const start = from ?? (await startingPoint(deps, host, issue.number, locals))
   // --no-track: the new branch is not to pull from the one it starts at.
-  return to(branch, ['-c', branch, ...(from ? ['--no-track', from] : [])], true)
+  return { ...(await to(branch, ['-c', branch, ...(from ? ['--no-track', from] : [])], true)), from: start }
 }
 
-export async function runStart(deps: Deps, o: { id: number; from?: string }): Promise<{ branch: string; created: boolean; hook: HookState }> {
+/**
+ * Where a new branch starts without `--from`: the current branch, else the commit checked out. On another
+ * issue's branch it refuses, so that nobody builds on that issue's work without saying so.
+ */
+async function startingPoint(deps: Deps, host: HostService, number: number, locals: Set<string>): Promise<string> {
+  const head = await deps.run('git', ['symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd: deps.cwd })
+  if (head.code !== 0) return (await git(deps, ['rev-parse', '--short', 'HEAD'], 'The current commit could not be read.')).trim()
+  const current = head.stdout.trim()
+  const other = branchIssue(current)
+  if (!other || other === number) return current
+  const { defaultBranch } = await readIssueRepository(host)
+  // A clone may have the default branch on origin only.
+  const clean = locals.has(defaultBranch) ? defaultBranch : `origin/${defaultBranch}`
+  throw new RanniError(
+    `You are on ${current}, the branch of #${other}. Run it with --from ${clean} to start clean, or --from ${current} to build on it.`,
+  )
+}
+
+export async function runStart(
+  deps: Deps, o: { id: number; from?: string },
+): Promise<{ branch: string; created: boolean; from?: string; hook: HookState }> {
   // Git would read it as an option.
   if (o.from?.startsWith('-')) throw new RanniError('--from takes a branch, which cannot start with "-".')
-  const issue = await findWorkable(await deps.connect(deps.cwd), o.id)
-  const result = await switchToBranch(deps, issue, o.from)
+  const host = await deps.connect(deps.cwd)
+  const issue = await findWorkable(host, o.id)
+  const result = await switchToBranch(deps, host, issue, o.from)
   return { ...result, hook: await installHook(deps.run, deps.cwd) }
 }
 

@@ -25,7 +25,9 @@ Usage:
   ranni wait <id> <question>              Ask a question; its context from standard input
   ranni resume <id>                       Stop waiting; comment standard input when given
   ranni close <id> [--not-planned]        Close an issue; comment standard input when given
-  ranni start <id> [--from <branch>]      Create or switch to the issue's branch and install the commit hook
+  ranni start <id> [--from <branch>]      Create or switch to the issue's branch and install the commit hook.
+                                          A new branch starts where you are, or at --from, which is
+                                          required on another issue's branch
   ranni submit [--part] [--base <branch>] [--title <title>] [--draft]
                                           Push the branch and open its pull request, with 'Closes #id'
                                           ('Refs #id' with --part); its body from standard input
@@ -152,8 +154,8 @@ export async function main(
       case 'start': {
         const { words, values } = parseArgs(rest, 'start <id> [--from <branch>]', 1, [], ['--from'])
         const id = parseId(words[0]!)
-        const { branch, created, hook } = await runStart({ ...deps, now: new Date(), cwd }, { id, from: values['--from'] })
-        io.out(`${created ? 'Created' : 'Switched to'} branch ${printable(branch)}.\n`)
+        const { branch, created, from, hook } = await runStart({ ...deps, now: new Date(), cwd }, { id, from: values['--from'] })
+        io.out(`${printable(created ? `Created ${branch} from ${from}.` : `Switched to branch ${branch}.`)}\n`)
         if (!created && values['--from'] !== undefined) io.out('--from was not used: the branch already exists.\n')
         if (hook === 'installed') io.out('Installed the commit-msg hook.\n')
         else if (hook !== 'present') io.out(`The commit-msg hook was not installed. Add this line to it by hand:\n  ${hook.manual}\n`)

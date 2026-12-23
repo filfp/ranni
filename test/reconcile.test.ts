@@ -327,6 +327,26 @@ describe('runReconcile', () => {
   })
 })
 
+describe('the limit of looked up numbers', () => {
+  test('at most 500 in one run, and a note names the pull requests left out', async () => {
+    const closes = (i: number) => Array.from({ length: 50 }, (_, n) => `Closes #${1000 + i * 50 + n}`).join('\n')
+    const host = fakeHost({
+      issues: [issue(1000, { state: 'closed' }), issue(1500, { state: 'closed' })],
+      pullRequests: Array.from({ length: 11 }, (_, i) =>
+        pr(i + 1, { body: closes(i), updatedAt: `2026-06-03T12:00:${String(59 - i).padStart(2, '0')}Z` })),
+    })
+    const asked: number[][] = []
+    const getIssues = host.getIssues
+    host.getIssues = numbers => (asked.push(numbers), getIssues(numbers))
+    const m = await reconcile(host)
+    expect(asked.flat()).toHaveLength(500)
+    expect(m.warnings.map(w => w.id)).toEqual(['#1000'])
+    expect(m.notes).toEqual([
+      'One run looks up at most 500 issue numbers from pull requests, so those of #11 were not looked up. Closed issues they complete were not checked.',
+    ])
+  })
+})
+
 describe('what happens during a run is not overwritten', () => {
   type Fake = ReturnType<typeof fakeHost>
   const asked = { body: `${WAITING_MARKER}\nWhich?`, createdAt: day(2) }

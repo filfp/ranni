@@ -69,7 +69,7 @@ every option.
 | `ranni wait <id> <question>` | Asks a question and marks the issue `waiting` |
 | `ranni resume <id>` | Removes `waiting` |
 | `ranni close <id>` | Closes an issue that has no pull request. A person's decision |
-| `ranni start <id>` | Creates or switches to the issue's branch |
+| `ranni start <id>` | Creates or switches to the issue's branch. A new one starts where you are, or at `--from <branch>`; on another issue's branch it asks for `--from` |
 | `ranni submit` | Pushes the branch and opens its pull request. `--part` when it does not finish the issue |
 | `ranni check --pr <n>` | Fails a pull request that names no open issue, or one that is waiting |
 | `ranni reconcile` | Removes `waiting` where someone answered, and closes what landed |

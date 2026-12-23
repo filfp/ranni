@@ -3,7 +3,7 @@
  * that closes issues by itself, so when anything is uncertain it warns or does nothing.
  */
 import { RanniError } from './errors'
-import { sameRepository, tiedIssues, type Tie } from './evidence'
+import { MAX_LOOKED_UP, MAX_NAMED, sameRepository, tiedIssues, withinLookups, type Tie } from './evidence'
 import { readSubmodules, repoToplevel } from './git'
 import { HostError, STOPPING_KINDS, type HostComment, type HostIssue, type HostPullRequest, type RepoRef } from './host/types'
 import { afterWrite } from './item'
@@ -14,8 +14,6 @@ import { printable } from './render'
 import { MAX_NUMBER, readIssueRepository, slug, waitingLabel, type Deps } from './status'
 
 const PR_LIMIT = 2000
-/** The author of a pull request chooses how many issues it names, and each costs a read. */
-const MAX_NAMED = 50
 
 export type WarningCode = 'reopened' | 'open-pr' | 'partial' | 'no-keyword' | 'edited-after-merge' | 'doubt'
   | 'waiting' | 'closed-unmerged' | 'closed-with-open-pr'
@@ -202,8 +200,8 @@ export async function runReconcile(deps: Deps, o: { dryRun: boolean }): Promise<
 
   const ctx: RefContext = { repo: home, issueUrl: host.issueUrl }
   const ties = new Map<number, Tie[]>()
-  /** Open pull requests by the numbers they complete that are no open issue. */
-  const beyond = new Map<number, number[]>()
+  /** The open pull requests that complete numbers which are no open issue. */
+  const naming: { pr: number; numbers: number[] }[] = []
   for (const pr of listing.pullRequests) {
     const tied = tiedIssues(pr, home, ctx).filter(t => t.number <= MAX_NUMBER)
     for (const { number, closes } of tied) {
@@ -215,7 +213,13 @@ export async function runReconcile(deps: Deps, o: { dryRun: boolean }): Promise<
       model.notes.push(`#${pr.number} completes ${others.length} issues that are not open, over the limit of ${MAX_NAMED}, so they were not checked.`)
       continue
     }
-    for (const { number } of others) beyond.set(number, [...(beyond.get(number) ?? []), pr.number])
+    if (others.length) naming.push({ pr: pr.number, numbers: others.map(t => t.number) })
+  }
+  const { numbers: lookups, left } = withinLookups(naming, p => p.numbers)
+  if (left.length) {
+    model.notes.push(
+      `One run looks up at most ${MAX_LOOKED_UP} issue numbers from pull requests, so those of ${and(left.map(p => `#${p.pr}`))} were not looked up. Closed issues they complete were not checked.`,
+    )
   }
 
   const merged = new Set([...ties.values()].flat().map(t => t.pr).filter(p => p.state === 'MERGED'))
@@ -248,13 +252,14 @@ export async function runReconcile(deps: Deps, o: { dryRun: boolean }): Promise<
     const answer = answerTo(comments.value)
     if (answer) answers.set(issue.number, answer)
   }
-  if (beyond.size) {
-    const named = await attempt(() => host.getIssues([...beyond.keys()]))
+  if (lookups.length) {
+    const named = await attempt(() => host.getIssues(lookups))
     if (named.failure !== undefined) {
       model.notes.push(`Closed issues named by open pull requests were not checked. ${named.failure}`)
     } else {
-      for (const [number, prs] of beyond) {
-        if (named.value.get(number)?.state === 'closed') warn(number, 'closed-with-open-pr', ascending(prs))
+      for (const number of lookups) {
+        if (named.value.get(number)?.state !== 'closed') continue
+        warn(number, 'closed-with-open-pr', ascending(naming.filter(p => p.numbers.includes(number)).map(p => p.pr)))
       }
     }
   }

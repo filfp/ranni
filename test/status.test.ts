@@ -257,6 +257,48 @@ describe('pull requests tied to no issue', () => {
     expect(text).toContain('(draft)')
   })
 
+  const naming = (from: number, count: number) => Array.from({ length: count }, (_, i) => `#${from + i}`).join(' ')
+  const spied = (host: ReturnType<typeof fakeHost>) => {
+    const asked: number[][] = []
+    const getIssues = host.getIssues
+    host.getIssues = numbers => (asked.push(numbers), getIssues(numbers))
+    return asked
+  }
+
+  test('one that names more than 50 numbers is listed without any lookup, and still counts where it is tied', async () => {
+    const host = fakeHost({
+      issues: [issue(1)],
+      pullRequests: [pr(9001, { title: naming(100, 8000) }), pr(9002, { title: `#1 ${naming(100, 60)}` })],
+    })
+    const asked = spied(host)
+    const m = await buildStatus(deps(host), [])
+    expect(asked).toEqual([])
+    expect(m.untracked.map(p => p.number)).toEqual([9001])
+    expect(m.items[0]!.pullRequests.map(p => p.number)).toEqual([9002])
+    expect(m.notes).toEqual([])
+  })
+
+  test('at most 500 numbers are looked up in one run, and a note names the pull requests left out', async () => {
+    // Newest first: 1 to 10 fill the limit, 11 and 12 do not fit, 13 repeats numbers already asked.
+    const listed = (number: number, title: string) =>
+      pr(number, { title, updatedAt: `2026-06-01T12:00:${String(60 - number).padStart(2, '0')}Z` })
+    const host = fakeHost({
+      issues: [issue(1000, { state: 'closed' }), issue(1500, { state: 'closed' })],
+      pullRequests: [
+        ...Array.from({ length: 12 }, (_, i) => listed(i + 1, naming(1000 + i * 50, 50))),
+        listed(13, naming(1000, 3)),
+      ],
+    })
+    const asked = spied(host)
+    const m = await buildStatus(deps(host), [])
+    expect(asked.flat()).toHaveLength(500)
+    // #1 and #11 name a closed issue; only the first was looked up.
+    expect(m.untracked.map(p => p.number)).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+    expect(m.notes).toEqual([
+      'One run looks up at most 500 issue numbers from pull requests, so those of #11 and #12 were not looked up. They are listed with no issue.',
+    ])
+  })
+
   test('show even with no open issue', async () => {
     const m = await buildStatus(deps(fakeHost({ pullRequests: [pr(1)] })), [])
     expect(renderHuman(m)).toContain('No open issues.')

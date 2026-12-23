@@ -1,5 +1,5 @@
 import { RanniError } from './errors'
-import { tiedIssues } from './evidence'
+import { MAX_NAMED, tiedIssues } from './evidence'
 import type { HostIssue, HostPullRequest, HostService } from './host/types'
 import { questionOf } from './markers'
 import type { RefContext } from './refs'
@@ -19,9 +19,6 @@ function exemption(pr: PullRequest): string | undefined {
 const isWaiting = (i: HostIssue | undefined) => i?.state === 'open' && waitingLabel(i) !== undefined
 
 export const NO_ISSUE_LABEL = { name: 'no-issue', color: 'cccccc', description: 'A pull request that needs no issue (Ranni)' }
-
-/** The author of a pull request chooses how many issues it names, and each costs reads. */
-const MAX_NAMED = 50
 
 const list = (numbers: number[]) => numbers.map(n => `#${n}`).join(', ')
 

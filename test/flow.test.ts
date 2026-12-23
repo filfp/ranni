@@ -57,7 +57,7 @@ describe('start', () => {
     const repo = await clone()
     const r = await ranni(repo, hosted(), ['start', '#12'])
     expect(r).toMatchObject({ code: 0, err: '' })
-    expect(r.out).toContain(`Created branch ${BRANCH}.`)
+    expect(r.out).toContain(`Created ${BRANCH} from main.`)
     expect(r.out).toContain('commit-msg hook')
     expect(ran(repo, 'switch')).toEqual([['switch', '-c', BRANCH]])
     expect(await current(repo)).toBe(BRANCH)
@@ -84,6 +84,46 @@ describe('start', () => {
     const said = '--from was not used: the branch already exists.'
     expect((await ranni(repo, hosted(), ['start', '12', '--from', 'main'])).out).not.toContain(said)
     expect((await ranni(repo, hosted(), ['start', '12', '--from', 'main'])).out).toContain(said)
+  })
+
+  test("does not build on another issue's branch unless told to", async () => {
+    const repo = await clone()
+    await git(repo.run, repo.dir, 'switch', '-c', 'issue/1-x')
+    await commit(repo.run, repo.dir, 'work of #1')
+    expect(await ranni(repo, hosted(), ['start', '12'])).toEqual({
+      code: 1, out: '',
+      err: 'ranni: You are on issue/1-x, the branch of #1. Run it with --from main to start clean, or --from issue/1-x to build on it.\n',
+    })
+    expect(ran(repo, 'switch')).toEqual([])
+    expect(await current(repo)).toBe('issue/1-x')
+
+    const built = await ranni(repo, hosted(), ['start', '12', '--from', 'issue/1-x'])
+    expect(built.out).toContain(`Created ${BRANCH} from issue/1-x.`)
+  })
+
+  test("names the default branch on origin when there is no local one", async () => {
+    const repo = await clone()
+    await git(repo.run, repo.dir, 'switch', '-c', 'issue/1-x')
+    await git(repo.run, repo.dir, 'branch', '-D', 'main')
+    expect((await ranni(repo, hosted(), ['start', '12'])).err).toContain('--from origin/main to start clean')
+  })
+
+  test("an existing branch is switched to from another issue's branch", async () => {
+    const repo = await clone()
+    await git(repo.run, repo.dir, 'branch', BRANCH)
+    await git(repo.run, repo.dir, 'switch', '-c', 'issue/1-x')
+    expect((await ranni(repo, hosted(), ['start', '12'])).out).toContain(`Switched to branch ${BRANCH}.`)
+  })
+
+  test('says where the new branch starts, a branch without an issue or a commit', async () => {
+    const onBranch = await clone()
+    await git(onBranch.run, onBranch.dir, 'switch', '-c', 'spike')
+    expect((await ranni(onBranch, hosted(), ['start', '12'])).out).toContain(`Created ${BRANCH} from spike.`)
+
+    const detached = await clone()
+    await git(detached.run, detached.dir, 'switch', '--detach')
+    const short = await git(detached.run, detached.dir, 'rev-parse', '--short', 'HEAD')
+    expect((await ranni(detached, hosted(), ['start', '12'])).out).toContain(`Created ${BRANCH} from ${short}.`)
   })
 
   test('refuses a --from that reads as an option', async () => {

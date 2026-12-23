@@ -43,6 +43,32 @@ describe('landingOf', () => {
     expect(landingOf(small, [small, up({ mergedAt: d(0) })], 'main', false).state).toBe('merged'))
 })
 
+describe('a carrier that may have merged before the work', () => {
+  const doubt = { state: 'doubt' as const, via: [1, 9] }
+  const unreadable = 'soon'
+
+  test.each([
+    ['merged in the same second', small, up({ mergedAt: d(1), rewritten: true })],
+    ['merged at an unreadable time', small, up({ mergedAt: unreadable, rewritten: true })],
+    ['of work merged at an unreadable time', { ...small, mergedAt: unreadable }, up({ rewritten: true })],
+  ])('%s is a doubt, never landed', (_, work, carrier) => {
+    expect(landingOf(work, [work, carrier], 'main', false)).toEqual(doubt)
+    expect(landingOf(work, [work, carrier], 'main', undefined)).toEqual(doubt)
+    expect(landingOf(work, [work, carrier], 'main', true)).toMatchObject({ state: 'landed' })
+  })
+
+  test('any carrier of the path counts', () => {
+    const mid = pr({ number: 5, head: 'dev', base: 'staging', mergedAt: d(1) })
+    const last = up({ head: 'staging', rewritten: true })
+    expect(landingOf(small, [small, mid, last], 'main', false)).toEqual({ state: 'doubt', via: [1, 5, 9] })
+  })
+
+  test('a later path is followed instead', () => {
+    const same = up({ number: 8, mergedAt: d(1), rewritten: true })
+    expect(landingOf(small, [small, same, up({ rewritten: true })], 'main', false)).toEqual({ state: 'landed', at: d(3), via: [1, 9] })
+  })
+})
+
 describe('carriedBy', () => {
   test('two intermediate branches', () => {
     const mid = pr({ number: 5, head: 'dev', base: 'staging', mergedAt: d(2) })

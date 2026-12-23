@@ -6,13 +6,21 @@ export type Landing =
   | { state: 'merged' }                              // not on the default branch yet
   | { state: 'unmerged' }
 
-/** The merged pull requests that took the work of `pr` from its base to `target`, in order. */
-export function carriedBy(pr: HostPullRequest, all: HostPullRequest[], target: string): HostPullRequest[] | undefined {
-  if (!pr.mergedAt) return undefined
-  const since = Date.parse(pr.mergedAt)
+/** When a pull request was merged; NaN when that cannot be read. */
+const mergedTime = (p: HostPullRequest) => Date.parse(p.mergedAt ?? '')
+
+/**
+ * The merged pull requests that took the work of `pr` from its base to `target`, in order. With `strict`, only
+ * those merged certainly after it; else also those merged in the same second or at a time that cannot be read.
+ */
+export function carriedBy(
+  pr: HostPullRequest, all: HostPullRequest[], target: string, strict = false,
+): HostPullRequest[] | undefined {
+  const since = mergedTime(pr)
   const later = all
-    .filter(p => p.number !== pr.number && p.sameRepo && p.state === 'MERGED' && Date.parse(p.mergedAt ?? '') >= since)
-    .sort((a, b) => Date.parse(a.mergedAt!) - Date.parse(b.mergedAt!) || a.number - b.number)
+    .filter(p => p.number !== pr.number && p.sameRepo && p.state === 'MERGED')
+    .filter(p => (strict ? mergedTime(p) > since : !(mergedTime(p) < since)))
+    .sort((a, b) => (mergedTime(a) || 0) - (mergedTime(b) || 0) || a.number - b.number)
   // One pass in time order: a branch keeps the first path that reached it, so cycles end.
   const paths = new Map<string, HostPullRequest[]>([[pr.base, []]])
   for (const p of later) {
@@ -26,9 +34,12 @@ export function carriedBy(pr: HostPullRequest, all: HostPullRequest[], target: s
 export function landingOf(pr: HostPullRequest, all: HostPullRequest[], target: string, reachable: boolean | undefined): Landing {
   if (pr.state !== 'MERGED') return { state: 'unmerged' }
   if (pr.base === target) return { state: 'landed', at: pr.mergedAt, via: [pr.number] }
-  const path = carriedBy(pr, all, target)
+  const sure = carriedBy(pr, all, target, true)
+  const path = sure ?? carriedBy(pr, all, target)
   if (!path) return reachable ? { state: 'landed', via: [pr.number] } : { state: 'merged' }
   const via = [pr.number, ...path.map(p => p.number)]
+  // A carrier that may have merged before the work may not hold it.
+  if (!sure && !reachable) return { state: 'doubt', via }
   // A squash or rebase on the way rewrote the commits, so their absence from `target` says nothing.
   if (reachable || path.some(p => p.rewritten)) return { state: 'landed', at: path.at(-1)!.mergedAt, via }
   return { state: 'doubt', via }

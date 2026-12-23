@@ -1,6 +1,6 @@
 import { deriveLabel, newest } from './derive'
 import { RanniError } from './errors'
-import { tiedIssues } from './evidence'
+import { MAX_LOOKED_UP, MAX_NAMED, tiedIssues, withinLookups } from './evidence'
 import { issueEvidence, readRepoGit, readSubmodules, repoToplevel } from './git'
 import type { Connect } from './host/resolve'
 import type { HostIssue, HostPullRequest, HostService, RepoRef } from './host/types'
@@ -293,27 +293,31 @@ export async function buildStatus(deps: Deps, ids: number[]): Promise<StatusMode
       LABEL_ORDER.indexOf(a.label) - LABEL_ORDER.indexOf(b.label) || byDate(b.lastActivity) - byDate(a.lastActivity) || a.number - b.number,
   )
 
+  const outside = ids.length ? { untracked: [], notes: [] } : await untracked(host, sources, openNumbers, age)
+
   return {
     formatVersion: 2,
     generatedAt: now.toISOString(),
     root: top,
     repo: home,
     defaultBranch,
-    notes,
+    notes: [...notes, ...outside.notes],
     items,
-    untracked: ids.length ? [] : await untracked(host, sources, openNumbers, age),
+    untracked: outside.untracked,
   }
 }
 
 async function untracked(
   host: HostService, sources: Source[], open: Set<number>, age: (date: string) => number,
-): Promise<UntrackedPullRequest[]> {
+): Promise<{ untracked: UntrackedPullRequest[]; notes: string[] }> {
   const candidates = sources.flatMap(s => s.candidates).filter(c => !c.numbers.some(n => open.has(n)))
   // A number that is no issue ties to nothing; a closed issue still does.
-  const others = [...new Set(candidates.flatMap(c => c.numbers))]
-  const closed = others.length ? await host.getIssues(others) : new Map<number, HostIssue>()
-  return candidates
-    .filter(c => !c.numbers.some(n => closed.has(n)))
+  // One that names too many, or comes past the run's limit, is listed without asking about its numbers.
+  const { numbers, left } = withinLookups(candidates.filter(c => c.numbers.length <= MAX_NAMED), c => c.numbers)
+  const closed = numbers.length ? await host.getIssues(numbers) : new Map<number, HostIssue>()
+  const asked = new Set(candidates.filter(c => c.numbers.length <= MAX_NAMED && !left.includes(c)))
+  const found = candidates
+    .filter(c => !asked.has(c) || !c.numbers.some(n => closed.has(n)))
     .map(({ pr, numbers: _, ...origin }) => ({
       ...evidenceOf(pr),
       head: pr.head,
@@ -323,4 +327,12 @@ async function untracked(
       ...origin,
     }))
     .sort((a, b) => byDate(b.updatedAt) - byDate(a.updatedAt) || a.number - b.number)
+  const names = left.map(c => `${c.repo ?? ''}#${c.pr.number}`)
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join('')
+  return {
+    untracked: found,
+    notes: left.length
+      ? [`One run looks up at most ${MAX_LOOKED_UP} issue numbers from pull requests, so those of ${list} were not looked up. They are listed with no issue.`]
+      : [],
+  }
 }
