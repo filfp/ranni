@@ -93,6 +93,30 @@ test('underscores inside a name stay', () => {
     .toEqual(['o/__init__', 'my_org/a_b'])
   expect(nums('Closes #12_abc')).toEqual([])
 })
+test('a Markdown link is judged by its target', () => {
+  const line = '* bug fix, closes [#123](https://github.com/other/lib/issues/123)'
+  const other = [{ owner: 'other', name: 'lib', number: 123, closes: true }]
+  expect(declaredRefs(line, ctx)).toEqual(other)
+  expect(mentionedRefs(line, ctx)).toEqual(other)
+  expect(nums('Closes [#4](https://github.com/o/r/issues/5)')).toEqual([[5, true]])
+  expect(nums('Closes [the [old] bug](<https://github.com/o/r/issues/5> "#4")')).toEqual([[5, true]])
+})
+test.each([
+  '- Fixed [#9](https://github.com/other/lib/pull/9)',
+  'Closes [#4](https://jira.example/4)',
+  'Closes [#4](https://en.example/a_(b) "t")',
+  'Refs: [#4](../4)',
+  '[closes #4](https://github.com/o/r/pull/4)',
+])('a link elsewhere gives nothing: %s', t => {
+  expect(nums(t)).toEqual([])
+  expect(mentionedRefs(t, ctx)).toEqual([])
+})
+test.each(['fix * #4', 'the fix _ #4', 'fix ** #4', '- Refs to #4 are broken', '- refs/heads/main breaks #4', 'Refs see #4'])(
+  'declares nothing: %s', t => expect(nums(t)).toEqual([]))
+test('a Refs line starts with a reference', () => {
+  expect(nums('Refs:#1, other/repo#2')).toEqual([[1, false], [2, false]])
+  expect(nums('Refs https://github.com/o/r/issues/3, #4')).toEqual([[3, false], [4, false]])
+})
 test('mentions', () => {
   expect(mentionedRefs('see #4, (o/x#5) and https://github.com/o/r/issues/6#issuecomment-1 `#7` https://a.io/p#8', ctx))
     .toEqual([
@@ -110,11 +134,11 @@ test('branches', () => {
   expect(branchIssue('tissue/1')).toBeUndefined()
 })
 describe('hostile input', () => {
-  const units = ['a', 'a/', '#1', 'close ', 'close:', '`', '` ', '<!--', '<pre>', '\\', '> ', '\n', '```\n', ' ', 'https://github.com/a/', '*', '_', '**a', 'a_', '- ', '- [ ] ', '[#1](', '[a', '<http://', '``a']
+  const units = ['a', 'a/', '#1', 'close ', 'close:', '`', '` ', '<!--', '<pre>', '\\', '> ', '\n', '```\n', ' ', 'https://github.com/a/', '*', '_', '**a', 'a_', '- ', '- [ ] ', '[#1](', '[#1](()', '[a](x "', '[[', '[a [b] ', 'refs ', '[a', '<http://', '``a']
   test.each(units)('200,000 characters of %j return quickly', unit => {
     const long = unit.repeat(Math.ceil(200_000 / unit.length))
     const start = performance.now()
-    for (const t of [long, `close${long}x`, `a${long}a`, `${'`'.repeat(100_000)}${long}\u2028\``, `${long}\n\`\`\``]) {
+    for (const t of [long, `close${long}x`, `a${long}a`, `[a](${long}`, `[${long}`, `Refs ${long}`, `${'`'.repeat(100_000)}${long}\u2028\``, `${long}\n\`\`\``]) {
       declaredRefs(t, ctx)
       mentionedRefs(t, ctx)
       branchIssue(t)

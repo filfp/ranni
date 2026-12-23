@@ -7,8 +7,10 @@ export interface RefContext { repo: RepoRef; issueUrl: RegExp }
 const FENCE = /^([ \t]*(?:>[ \t]*)*)((?:[-*+]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})([^\n]*)$/
 const CLOSING = /(?<![\w-])(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?:[ \t]*:[ \t]*|[ \t]+)/gi
 const SHORT_REF = /(?<![\w./#&-])([\w./-]*)#(\d+)(?!\w)/g
-const REFS_LINE = /^(?:[ \t]*(?:[-+*]|\d{1,9}[.)]|\[[ xX]\]))*[ \t]*refs(?![\w-])/i
-const LINKED_REF = /\[([\w./-]*#\d+)\]\([^()\[\]\s]*\)/g
+const REFS_LINE = /^(?:[ \t]*(?:[-+*]|\d{1,9}[.)]|\[[ xX]\]))*[ \t]*refs(?:[ \t]*:[ \t]*|[ \t]+)/i
+const SHORT_REF_START = /^[\w./-]*#\d+(?!\w)/
+// Label with one level of brackets, target with one level of parentheses, optional title.
+const LINK = /\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(((?:[^()\s]|\([^()\s]*\))*)(?:[ \t]+(?:"[^"]*"|'[^']*'))?[ \t]*\)/g
 const BRACKETED_URL = /<(https?:\/\/[^<>\s]*)>/g
 /** Stands where code or a comment was, so the text around it does not join into a reference. */
 const HIDDEN = ' \0 '
@@ -103,12 +105,21 @@ function visibleText(source: string): string {
 }
 
 /** A line without the emphasis and link syntax that hand-written references are wrapped in. */
-function unwrap(line: string): string {
+function unwrap(line: string, ctx: RefContext): string {
+  const issue = new RegExp(`^(?:${ctx.issueUrl.source})(?:[#?]\\S*)?$`, 'i')
   return line
-    // A run inside a word or a name, as in `a_b` or `__init__#3`, stays.
-    .replace(/[*_]+/g, (run: string, at: number) =>
-      /^[\s([:]?$/.test(line.charAt(at - 1)) || /^[\s)\]:,.;!?]?$/.test(line.charAt(at + run.length)) ? '' : run)
-    .replace(LINKED_REF, '$1')
+    // A link says what its target says: the label of one that leads elsewhere is not read.
+    .replace(LINK, (_, target: string) => {
+      const url = target.replace(/^<|>$/g, '')
+      return issue.test(url) ? url : HIDDEN
+    })
+    // A run inside a word or a name (`a_b`, `__init__#3`), or standing alone, stays.
+    .replace(/[*_]+/g, (run: string, at: number, text: string) => {
+      const before = text.charAt(at - 1)
+      const after = text.charAt(at + run.length)
+      if (/\s/.test(before) && /\s/.test(after)) return run
+      return /^[\s([:]?$/.test(before) || /^[\s)\]:,.;!?]?$/.test(after) ? '' : run
+    })
     .replace(BRACKETED_URL, '$1')
 }
 
@@ -153,21 +164,33 @@ function unique(refs: IssueRef[]): IssueRef[] {
   return [...byIssue.values()]
 }
 
-function lines(text: string): string[] {
-  return visibleText(text).split('\n').map(unwrap)
+function lines(text: string, ctx: RefContext): string[] {
+  // Every reference has a `#` or is a URL, so other lines are not worth reading.
+  return visibleText(text).split('\n')
+    .filter(line => line.includes('#') || line.includes('://'))
+    .map(line => unwrap(line, ctx))
+}
+
+/** A `Refs` line has a reference right after the word. */
+function isRefsLine(line: string, ctx: RefContext): boolean {
+  const word = REFS_LINE.exec(line)
+  if (!word) return false
+  const rest = line.slice(word[0].length)
+  const url = new RegExp(ctx.issueUrl.source, 'iy')
+  return SHORT_REF_START.test(rest) || url.test(rest)
 }
 
 /** Closing keywords anywhere outside code, and every issue on a `Refs` line. One entry per issue; closes wins. */
 export function declaredRefs(text: string, ctx: RefContext): IssueRef[] {
-  return unique(lines(text).flatMap(line => {
+  return unique(lines(text, ctx).flatMap(line => {
     const refs = lineRefs(line, ctx)
-    return REFS_LINE.test(line) ? refs : refs.filter(ref => ref.closes)
+    return isRefsLine(line, ctx) ? refs : refs.filter(ref => ref.closes)
   }))
 }
 
 /** Every issue mentioned outside code. */
 export function mentionedRefs(text: string, ctx: RefContext): IssueRef[] {
-  return unique(lines(text).flatMap(line => lineRefs(line, ctx)))
+  return unique(lines(text, ctx).flatMap(line => lineRefs(line, ctx)))
 }
 
 /** The issue number of an `issue/123-slug` branch, with or without a prefix folder. */
