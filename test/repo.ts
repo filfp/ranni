@@ -28,9 +28,9 @@ export function stubRanni(): string {
 export const SYSTEM_PATH = '/usr/bin:/bin'
 
 /** A real runner with its own environment, which records what it ran. */
-export function gitRunner(path = SYSTEM_PATH): Runner & { calls: string[][] } {
+export function gitRunner(path = SYSTEM_PATH, extra: Record<string, string> = {}): Runner & { calls: string[][] } {
   const calls: string[][] = []
-  const env = { PATH: path, HOME: tempDir(), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_EDITOR: 'true' }
+  const env = { PATH: path, HOME: tempDir(), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_EDITOR: 'true', ...extra }
   const runner = ((cmd, args, opts) => {
     calls.push([cmd, ...args])
     return new Promise<RunResult>(resolve => {

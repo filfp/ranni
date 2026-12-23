@@ -18,6 +18,9 @@ function exemption(pr: PullRequest): string | undefined {
 
 const isWaiting = (i: HostIssue | undefined) => i?.state === 'open' && waitingLabel(i) !== undefined
 
+/** The author of a pull request chooses how many issues it names, and each costs reads. */
+const MAX_NAMED = 50
+
 const list = (numbers: number[]) => numbers.map(n => `#${n}`).join(', ')
 
 /** Pure. `questions` holds what the waiting issues ask. */
@@ -29,6 +32,9 @@ export function checkPullRequest(
   const named = tiedIssues(pr, ctx.repo, ctx).map(t => t.number)
   if (!named.length) {
     return { ok: false, reason: 'It names no issue. Add `Closes #<id>` or `Refs #<id>` to its description, or the label no-issue.' }
+  }
+  if (named.length > MAX_NAMED) {
+    return { ok: false, reason: `This pull request names ${named.length} issues; the limit is ${MAX_NAMED}.` }
   }
   const waiting = named.find(n => isWaiting(issues.get(n)))
   if (waiting !== undefined) {
@@ -46,11 +52,12 @@ export async function runCheck(host: HostService, number: number): Promise<Check
   const pr = number <= MAX_NUMBER ? await host.getPullRequest(number) : undefined
   if (!pr) throw new RanniError(`#${number} is not a pull request of ${slug(host.repo)}.`)
   const ctx: RefContext = { repo: host.repo, issueUrl: host.issueUrl }
-  const named = exemption(pr) ? [] : tiedIssues(pr, host.repo, ctx).map(t => t.number).filter(n => n <= MAX_NUMBER)
-  const issues = named.length ? await host.getIssues(named) : new Map<number, HostIssue>()
+  const named = exemption(pr) ? [] : tiedIssues(pr, host.repo, ctx).map(t => t.number)
+  const read = named.length <= MAX_NAMED ? named.filter(n => n <= MAX_NUMBER) : []
+  const issues = read.length ? await host.getIssues(read) : new Map<number, HostIssue>()
   const questions = new Map<number, string>()
-  for (const issue of issues.values()) {
-    if (isWaiting(issue)) questions.set(issue.number, questionOf(await host.listComments(issue.number)) ?? '')
-  }
+  // The one the reason names.
+  const waiting = read.find(n => isWaiting(issues.get(n)))
+  if (waiting !== undefined) questions.set(waiting, questionOf(await host.listComments(waiting)) ?? '')
   return checkPullRequest(pr, issues, ctx, questions)
 }

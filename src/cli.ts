@@ -164,6 +164,7 @@ export async function main(
         const id = parseId(words[0]!)
         const { branch, created, hook } = await runStart({ ...deps, now: new Date(), cwd }, { id, from: values['--from'] })
         io.out(`${created ? 'Created' : 'Switched to'} branch ${printable(branch)}.\n`)
+        if (!created && values['--from'] !== undefined) io.out('--from was not used: the branch already exists.\n')
         if (hook === 'installed') io.out('Installed the commit-msg hook.\n')
         else if (hook !== 'present') io.out(`The commit-msg hook was not installed. Add this line to it by hand:\n  ${hook.manual}\n`)
         return 0
@@ -178,7 +179,8 @@ export async function main(
         if (pr.added) io.out(`Added "${pr.added}" to its description.\n`)
         if (pr.stillCloses !== undefined) io.out(`Its description still closes #${pr.stillCloses}, although --part was given.\n`)
         if (pr.textDropped) io.out('The text was not added: the pull request already exists.\n')
-        if (!pr.created && (options.title !== undefined || options.draft)) io.out('--title and --draft apply only to a new pull request.\n')
+        const unused = ['--base', '--title', '--draft'].filter(name => given.has(name) || values[name] !== undefined)
+        if (!pr.created && unused.length) io.out(`Not used, as the pull request was already open: ${unused.join(', ')}.\n`)
         return 0
       }
       case 'check': {

@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { sameRepository } from './evidence'
-import { resolveRepo } from './host/resolve'
+import { parseRemote } from './host/resolve'
 import { branchIssue, declaredRefs } from './refs'
 import type { Runner } from './runner'
 
@@ -38,10 +38,33 @@ export async function installHook(run: Runner, cwd: string): Promise<HookState> 
   }
 }
 
-/** A setting of Git's; undefined when it is unset. */
-async function setting(run: Runner, cwd: string, ...args: string[]): Promise<string | undefined> {
-  const res = await run('git', ['config', ...args], { cwd })
-  return res.code === 0 ? res.stdout.replace(/\r?\n$/, '') || undefined : undefined
+/** The characters Git chooses from with `auto`. */
+const AUTO_CHARS = '#;@!$%^&|:'
+const AUTO_SCISSORS = /^([#;@!$%^&|:]) -{24} >8 -{24}$/
+
+/**
+ * What starts a comment line in `message`; undefined when it cannot be told.
+ *
+ * `core.commentChar` and `core.commentString` are one setting under two names, so the last one set wins. With
+ * `auto`, Git picks a character and writes its own comments with it: above the scissors line, or at the end.
+ */
+async function commentPrefix(run: Runner, cwd: string, message: string): Promise<string | undefined> {
+  // -z: each record is the key, a line break and the value.
+  const res = await run('git', ['config', '-z', '--get-regexp', '^core\\.comment(char|string)$'], { cwd })
+  // 1 is unset.
+  if (res.code !== 0) return res.code === 1 ? '#' : undefined
+  const last = res.stdout.split('\0').filter(Boolean).at(-1) ?? ''
+  const value = last.slice(last.indexOf('\n') + 1)
+  if (value !== 'auto') return value || undefined
+
+  const lines = message.trimEnd().split(/\r?\n/)
+  const scissors = lines.map(line => AUTO_SCISSORS.exec(line)?.[1]).find(Boolean)
+  if (scissors) return scissors
+  const found = lines.at(-1)?.charAt(0) ?? ''
+  if (!found || !AUTO_CHARS.includes(found)) return undefined
+  // Git's block is several lines, each the character alone or followed by a space or a tab.
+  const start = lines.findLastIndex(line => !(line === found || line.startsWith(`${found} `) || line.startsWith(`${found}\t`)))
+  return lines.length - start > 2 ? found : undefined
 }
 
 /** The text someone wrote: no comments, nothing below the scissors line, no sign-off. */
@@ -65,22 +88,34 @@ export async function runCommitMsg(run: Runner, cwd: string, file: string): Prom
     if (!number) return
 
     const path = resolve(cwd, file)
-    const set = (await setting(run, cwd, '--get', 'core.commentString')) ?? (await setting(run, cwd, '--get', 'core.commentChar'))
-    const comment = !set || set === 'auto' ? '#' : set
-    const text = written(readFileSync(path, 'utf8'), comment)
-    // Git aborts an empty message and an untouched template, and a trailer would defeat both.
-    const template = await setting(run, cwd, '--type=path', '--get', 'commit.template')
-    if (!text || (template && text === written(readFileSync(resolve(cwd, template), 'utf8'), comment))) return
+    const message = readFileSync(path, 'utf8')
+    // In any doubt the message stays as it is: a wrong guess turns an aborted commit into a real one.
+    const comment = await commentPrefix(run, cwd, message)
+    if (!comment) return
+    const text = written(message, comment)
+    // Git aborts an empty message and an untouched template, and a trailer would defeat both. Only the
+    // template of `commit.template` can be seen: one given with `commit -t` is not told to the hook, so
+    // there the trailer makes an unedited template a commit.
+    const template = await run('git', ['config', '--type=path', '--get', 'commit.template'], { cwd })
+    const templateFile = template.code === 0 ? template.stdout.replace(/\r?\n$/, '') : ''
+    if (!text || (templateFile && text === written(readFileSync(resolve(cwd, templateFile), 'utf8'), comment))) return
 
+    // The SSH host alias is left unresolved, which would run ssh: owner and name are enough to compare.
     // Without a repository to read, only a plain #12 counts.
-    const repo = await resolveRepo(run, cwd).catch(() => ({ host: '', owner: '', name: '' }))
+    const origin = await run('git', ['remote', 'get-url', 'origin'], { cwd })
+    const named = origin.code === 0 ? parseRemote(origin.stdout.trim()) : undefined
+    const repo = { host: '', owner: named?.owner ?? '', name: named?.name ?? '' }
     // No issue URL is read: that shape is the host's, and one more trailer does no harm.
     const refers = declaredRefs(text, { repo, issueUrl: /(?!)/ })
-      .some(r => r.number === number && sameRepository({ host: repo.host, owner: r.owner, name: r.name }, repo))
+      .some(r => r.number === number && sameRepository({ host: '', owner: r.owner, name: r.name }, repo))
     if (refers) return
 
-    // --no-divider: a `---` line in a message does not end it.
-    await run('git', ['interpret-trailers', '--in-place', '--no-divider', '--if-exists', 'addIfDifferent', '--trailer', `Refs: #${number}`, path], { cwd })
+    // The settings keep our line as `Refs: #12`. The user's own configured trailers are theirs, and are
+    // added as they asked. --no-divider: a `---` line in a message does not end it.
+    await run('git', [
+      '-c', 'trailer.separators=:', '-c', 'trailer.refs.key=Refs',
+      'interpret-trailers', '--in-place', '--no-divider', '--if-exists', 'addIfDifferent', '--trailer', `Refs: #${number}`, path,
+    ], { cwd })
   } catch {
     // Nothing to report: the commit goes on as it is.
   }

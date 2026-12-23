@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { main } from '../src/cli'
 import { checkPullRequest } from '../src/check'
-import type { HostIssue, HostPullRequest } from '../src/host/types'
+import { HostError, type HostIssue, type HostPullRequest } from '../src/host/types'
 import { WAITING_MARKER } from '../src/markers'
 import { fakeHost } from './fake-host'
 import { fakeRunner } from './fakes'
@@ -67,6 +67,24 @@ describe('check', () => {
     const h = host({ head: 'issue/4-x' })
     expect(await ranni(h, ['check', '--pr=20'])).toEqual({ code: 1, out: '#4 is waiting for an answer: Which [2Jprovider?\n', err: '' })
     expect(h.writes).toEqual([])
+  })
+
+  const failOnCall = (method: string, nth: number) => (m: string, n: number) =>
+    m === method && n === nth ? new HostError('other', `Read ${method} ${nth} times.`) : undefined
+  const refs = (count: number) => `Refs ${Array.from({ length: count }, (_, i) => `#${100 + i}`).join(' ')}`
+
+  test('reads no issue of a pull request that names more than 50', async () => {
+    const h = host({ body: refs(51) }, { failOn: failOnCall('getIssues', 1) })
+    expect(await ranni(h, ['check', '--pr', '20'])).toEqual({ code: 1, out: 'This pull request names 51 issues; the limit is 50.\n', err: '' })
+    expect((await ranni(host({ body: refs(50) }), ['check', '--pr', '20'])).out).toContain('closed or do not exist')
+  })
+
+  test('reads the question of the first waiting issue only', async () => {
+    const h = host({ body: 'Refs #4 #5' }, {
+      issues: [{ number: 4, labels: ['waiting'] }, { number: 5, labels: ['waiting'] }],
+      failOn: failOnCall('listComments', 2),
+    })
+    expect((await ranni(h, ['check', '--pr', '20'])).out).toBe('#4 is waiting for an answer: Which [2Jprovider?\n')
   })
 
   test('refuses an unknown pull request, and a missing number', async () => {

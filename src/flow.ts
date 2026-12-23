@@ -54,7 +54,8 @@ async function switchToBranch(deps: Deps, issue: HostIssue, from?: string): Prom
   const theirs = remote[0]
   if (theirs) return to(theirs, ['-c', theirs, '--track', `origin/${theirs}`], false)
   const branch = branchFor(issue)
-  return to(branch, ['-c', branch, ...(from ? [from] : [])], true)
+  // --no-track: the new branch is not to pull from the one it starts at.
+  return to(branch, ['-c', branch, ...(from ? ['--no-track', from] : [])], true)
 }
 
 export async function runStart(deps: Deps, o: { id: number; from?: string }): Promise<{ branch: string; created: boolean; hook: HookState }> {

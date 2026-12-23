@@ -67,8 +67,21 @@ describe('start', () => {
     await git(repo.run, repo.dir, 'branch', 'dev')
     await commit(repo.run, repo.dir, 'on main only')
     expect((await ranni(repo, hosted(), ['start', '12', '--from', 'dev'])).code).toBe(0)
-    expect(ran(repo, 'switch')).toEqual([['switch', '-c', BRANCH, 'dev']])
+    expect(ran(repo, 'switch')).toEqual([['switch', '-c', BRANCH, '--no-track', 'dev']])
     expect(await git(repo.run, repo.dir, 'rev-parse', 'HEAD')).toBe(await git(repo.run, repo.dir, 'rev-parse', 'dev'))
+  })
+
+  test('does not track the branch it starts from', async () => {
+    const repo = await clone()
+    await ranni(repo, hosted(), ['start', '12', '--from', 'origin/main'])
+    expect((await repo.run('git', ['rev-parse', '--abbrev-ref', '@{upstream}'], { cwd: repo.dir })).code).not.toBe(0)
+  })
+
+  test('says --from was not used when the branch exists', async () => {
+    const repo = await clone()
+    const said = '--from was not used: the branch already exists.'
+    expect((await ranni(repo, hosted(), ['start', '12', '--from', 'main'])).out).not.toContain(said)
+    expect((await ranni(repo, hosted(), ['start', '12', '--from', 'main'])).out).toContain(said)
   })
 
   test('refuses a --from that reads as an option', async () => {
@@ -204,6 +217,14 @@ describe('submit', () => {
     expect(r.out).toContain('Added "Closes #12"')
     expect(r.out).toContain('The text was not added')
     expect(await pushed(repo)).toBe(BRANCH)
+  })
+
+  test('says which options were not used on an open pull request', async () => {
+    const repo = await started()
+    const host = hosted({}, { pullRequests: [open({ body: 'Closes #12' })] })
+    const r = await ranni(repo, host, ['submit', '--base', 'dev', '--title', 'Other', '--draft'])
+    expect(r.out).toContain('Not used, as the pull request was already open: --base, --title, --draft.')
+    expect((await ranni(repo, host, ['submit'])).out).not.toContain('Not used')
   })
 
   test('writes nothing when the body already declares what is needed', async () => {
