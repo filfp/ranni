@@ -9,6 +9,7 @@ import type { Io } from './init'
 import { renderImport, runImport } from './import'
 import { INPUT_WAIT_MS } from './input'
 import { closeItem, createItem, noteItem, resumeItem, showItem, waitItem } from './item'
+import { reconcileFailed, renderReconcile, runReconcile } from './reconcile'
 import { printable, renderHuman, renderItem, renderJson } from './render'
 import { run, type Runner } from './runner'
 import { buildStatus, parseId } from './status'
@@ -31,6 +32,8 @@ Usage:
                                           Push the branch and open its pull request, with 'Closes #id'
                                           ('Refs #id' with --part); its body from standard input
   ranni check --pr <n>                    Fail a pull request that names no open issue, or a waiting one
+  ranni reconcile [--dry-run] [--json]    Stop waiting where a question was answered, and close the
+                                          issues whose work landed
   ranni hook commit-msg <file>            Run by the commit hook: add 'Refs: #id' from the branch name
   adapter | ranni import [--dry-run] [--json]
                                           Create issues from JSON Lines on standard input (origin,
@@ -190,6 +193,12 @@ export async function main(
         const result = await runCheck(await deps.connect(cwd), parseId(id))
         io.out(`${printable(result.ok ? result.why : result.reason)}\n`)
         return result.ok ? 0 : 1
+      }
+      case 'reconcile': {
+        const { given } = parseArgs(rest, 'reconcile [--dry-run] [--json]', 0, ['--dry-run', '--json'])
+        const model = await runReconcile({ ...deps, now: new Date(), cwd }, { dryRun: given.has('--dry-run') })
+        io.out(given.has('--json') ? renderJson(model) : renderReconcile(model))
+        return reconcileFailed(model) ? 1 : 0
       }
       case 'hook': {
         const [name, file] = parseArgs(rest, 'hook commit-msg <file>', 2).words

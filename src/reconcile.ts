@@ -1,0 +1,301 @@
+/**
+ * `ranni reconcile`: clears answered questions and closes the issues whose work landed. It is the only command
+ * that closes issues by itself, so when anything is uncertain it warns or does nothing.
+ */
+import { RanniError } from './errors'
+import { sameRepository, tiedIssues, type Tie } from './evidence'
+import { readSubmodules, repoToplevel } from './git'
+import { HostError, type HostComment, type HostIssue, type HostPullRequest, type RepoRef } from './host/types'
+import { afterWrite } from './item'
+import { readLandings, type Landing } from './landing'
+import { readMarkers, RECONCILE_MARKER } from './markers'
+import type { RefContext } from './refs'
+import { printable } from './render'
+import { MAX_NUMBER, readIssueRepository, slug, waitingLabel, type Deps } from './status'
+
+const PR_LIMIT = 2000
+/** The author of a pull request chooses how many issues it names, and each costs a read. */
+const MAX_NAMED = 50
+/** After one of these, the next write would fail too. */
+const STOPPING: HostError['kind'][] = ['rate-limit', 'auth', 'network']
+
+export type WarningCode = 'reopened' | 'open-pr' | 'partial' | 'no-keyword' | 'edited-after-merge' | 'doubt'
+  | 'waiting' | 'closed-unmerged' | 'closed-with-open-pr'
+
+/** A completing pull request, and the ones that carried it to the default branch. */
+export interface Proof { pr: number; via: number[] }
+
+export type Verdict =
+  | { action: 'close'; provedBy: Proof[] }
+  | { action: 'warn'; code: WarningCode; prs: number[]; elsewhere: string[] }
+  | { action: 'none' }
+
+export interface ReconcileModel {
+  formatVersion: 1
+  dryRun: boolean
+  /** Waiting issues a trusted person answered: the label was removed. */
+  answered: { id: string; by: string }[]
+  /** `commented` is false when the issue was closed and the comment saying why failed. */
+  closed: { id: string; provedBy: Proof[]; commented?: false }[]
+  warnings: { id: string; code: WarningCode; prs: number[]; text: string }[]
+  failed: { id: string; reason: string }[]
+  notes: string[]
+}
+
+/** The first trusted, unmarked comment after the newest question. Pure. */
+export function answerTo(comments: HostComment[]): HostComment | undefined {
+  const trusted = comments.filter(c => c.trusted).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+  const question = trusted.findLast(c => readMarkers(c.body).waiting)
+  if (!question) return undefined
+  const asked = Date.parse(question.createdAt)
+  return trusted.find(c => Date.parse(c.createdAt) > asked && c.body.trim() !== '' && !readMarkers(c.body).byRanni)
+}
+
+const ascending = (numbers: number[]) => numbers.sort((a, b) => a - b)
+
+/** Pure. */
+export function judge(
+  issue: HostIssue,
+  ties: Tie[],
+  landings: Map<number, Landing>,
+  openElsewhere: string[], // submodules' open tied PRs, as 'owner/repo#4'
+): Verdict {
+  const warn = (code: WarningCode, prs: HostPullRequest[], elsewhere: string[] = []): Verdict =>
+    ({ action: 'warn', code, prs: ascending(prs.map(p => p.number)), elsewhere })
+  const inState = (state: HostPullRequest['state']) => ties.filter(t => t.pr.state === state)
+  const landed = (p: HostPullRequest) => landings.get(p.number)?.state === 'landed'
+
+  if (waitingLabel(issue) !== undefined) return warn('waiting', [])
+  const open = inState('OPEN').map(t => t.pr)
+  if (open.length || openElsewhere.length) return warn('open-pr', open, openElsewhere)
+  if (ties.length && inState('CLOSED').length === ties.length) return warn('closed-unmerged', ties.map(t => t.pr))
+
+  const merged = inState('MERGED')
+  const completing = merged.filter(t => t.closes).map(t => t.pr)
+  if (!completing.length) {
+    const done = merged.map(t => t.pr).filter(landed)
+    return done.length ? warn('no-keyword', done) : { action: 'none' }
+  }
+  const edited = completing.filter(p => p.bodyEditedAt && Date.parse(p.bodyEditedAt) > Date.parse(p.mergedAt ?? ''))
+  if (edited.length) return warn('edited-after-merge', edited)
+  const doubtful = completing.filter(p => landings.get(p.number)?.state === 'doubt')
+  if (doubtful.length) return warn('doubt', doubtful)
+  const unlanded = completing.filter(p => !landed(p))
+  if (unlanded.length === completing.length) return { action: 'none' }
+  if (unlanded.length) return warn('partial', unlanded)
+
+  const landing = completing.map(p => landings.get(p.number) as Extract<Landing, { state: 'landed' }>)
+  if (issue.reopenedAt) {
+    // An unknown time reads as NaN, which is not before anything.
+    const last = Math.max(...landing.map(l => Date.parse(l.at ?? '')))
+    if (!(Date.parse(issue.reopenedAt) < last)) return warn('reopened', completing)
+  }
+  const provedBy = completing.map((p, i) => ({ pr: p.number, via: landing[i]!.via.slice(1) }))
+  return { action: 'close', provedBy: provedBy.sort((a, b) => a.pr - b.pr) }
+}
+
+const and = (items: string[]) => (items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items.at(-1)}` : items.join(''))
+
+/** What is wrong, and what a person should do about it. */
+function warningText(code: WarningCode, number: number, prs: number[], elsewhere: string[], target: string): string {
+  const names = [...prs.map(n => `#${n}`), ...elsewhere]
+  const list = and(names)
+  const many = names.length > 1
+  const is = many ? 'are' : 'is'
+  const was = many ? 'were' : 'was'
+  const has = many ? 'have' : 'has'
+  switch (code) {
+    case 'waiting':
+      return 'It still asks a question nobody answered. Answer it in a comment on the issue.'
+    case 'open-pr':
+      return `${list} ${is} still open for it. Merge or close ${many ? 'them' : 'it'}, or take the reference to this issue out of ${many ? 'them' : 'it'}.`
+    case 'closed-unmerged':
+      return `${list} ${was} closed without merging. Start the work again, or close the issue as not planned (ranni close ${number} --not-planned).`
+    case 'no-keyword':
+      return `${list} reached ${target}, but no pull request says it completes this issue. If the work is done, close the issue (ranni close ${number}).`
+    case 'edited-after-merge':
+      return `The description of ${list} was edited after the merge, so it proves nothing. Check that the work is complete, then close the issue yourself (ranni close ${number}).`
+    case 'doubt':
+      return `It cannot be told whether the work of ${list} reached ${target}: the history may have been changed by hand. Check ${target}, and close the issue yourself if the work is there.`
+    case 'partial':
+      return `Only part of its work reached ${target}: ${list} ${has} not. Bring the rest to ${target}, or close the issue yourself if it is not needed.`
+    case 'reopened':
+      return `It was reopened after ${list} reached ${target}, or it cannot be told which came first. Check what is missing, and close the issue yourself when it is done.`
+    case 'closed-with-open-pr':
+      return `The issue is closed, but ${list} ${is} still open and ${many ? 'name' : 'names'} it. Merge or close ${many ? 'them' : 'it'}, or reopen the issue.`
+  }
+}
+
+/** How each proving pull request got to the default branch. */
+const proof = (provedBy: Proof[], target: string) =>
+  provedBy
+    .map(({ pr, via }) => (via.length ? `#${pr} reached \`${target}\` through ${and(via.map(n => `#${n}`))}` : `#${pr} is on \`${target}\``))
+    .join('; ')
+
+/** The open pull requests of the submodules that are tied to an issue of the root. One that cannot be read is a note. */
+async function readOpenElsewhere(deps: Deps, home: RepoRef): Promise<{ open: Map<number, string[]>; notes: string[] }> {
+  const top = (await repoToplevel(deps.run, deps.cwd)) ?? deps.cwd
+  const { present, missing, reason } = await readSubmodules(deps.run, top)
+  const notes = [
+    ...(reason ? [`Submodules could not be listed, so their open pull requests are missing: ${reason}.`] : []),
+    ...missing.map(p => `Submodule ${p} is not checked out, so its open pull requests are missing.`),
+  ]
+  const found = await Promise.all(
+    present.map(async ({ path, dir }) => {
+      try {
+        const host = await deps.connect(dir)
+        if (sameRepository(host.repo, home)) return []
+        // Only the open ones are wanted, so nothing merged or closed before now.
+        const { pullRequests } = await host.listPullRequests({ limit: PR_LIMIT, since: deps.now.toISOString() })
+        const source: RefContext = { repo: host.repo, issueUrl: host.issueUrl }
+        return pullRequests
+          .filter(p => p.state === 'OPEN')
+          .flatMap(p => tiedIssues(p, home, source).map(t => ({ number: t.number, name: `${slug(host.repo)}#${p.number}` })))
+      } catch (e) {
+        if (!(e instanceof RanniError)) throw e
+        notes.push(`Submodule ${path}: its open pull requests could not be read. ${e.message}`)
+        return []
+      }
+    }),
+  )
+  const open = new Map<number, string[]>()
+  for (const { number, name } of found.flat()) {
+    const names = open.get(number) ?? []
+    if (!names.includes(name)) open.set(number, [...names, name])
+  }
+  return { open, notes }
+}
+
+const id = (number: number) => `#${number}`
+
+export async function runReconcile(deps: Deps, o: { dryRun: boolean }): Promise<ReconcileModel> {
+  const host = await deps.connect(deps.cwd)
+  const home = host.repo
+  const { defaultBranch } = await readIssueRepository(host)
+  const issues = (await host.listOpenIssues()).sort((a, b) => a.number - b.number)
+  const open = new Set(issues.map(i => i.number))
+  // No work for an open issue is older than the oldest one. With none open, only open pull requests matter.
+  const since = issues.map(i => i.createdAt).sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? deps.now.toISOString()
+  const [listing, elsewhere] = await Promise.all([
+    host.listPullRequests({ limit: PR_LIMIT, since }),
+    readOpenElsewhere(deps, home),
+  ])
+
+  const model: ReconcileModel = {
+    formatVersion: 1, dryRun: o.dryRun, answered: [], closed: [], warnings: [], failed: [], notes: [...elsewhere.notes],
+  }
+  // Every open pull request is listed whatever the limit, so none that should stop a close is missing.
+  if (listing.truncated) {
+    model.notes.push(`The pull request listing of ${slug(home)} stopped at ${PR_LIMIT}, so older merged ones are missing and some work may look unlanded.`)
+  }
+  const warn = (number: number, code: WarningCode, prs: number[], others: string[] = []) =>
+    model.warnings.push({ id: id(number), code, prs, text: warningText(code, number, prs, others, defaultBranch) })
+
+  const ctx: RefContext = { repo: home, issueUrl: host.issueUrl }
+  const ties = new Map<number, Tie[]>()
+  /** Open pull requests by the numbers they name that are no open issue. */
+  const beyond = new Map<number, number[]>()
+  for (const pr of listing.pullRequests) {
+    const tied = tiedIssues(pr, home, ctx).filter(t => t.number <= MAX_NUMBER)
+    for (const { number, closes } of tied) {
+      if (open.has(number)) ties.set(number, [...(ties.get(number) ?? []), { pr, closes }])
+    }
+    if (pr.state !== 'OPEN') continue
+    const others = tied.filter(t => !open.has(t.number))
+    if (!others.length) continue
+    if (tied.length > MAX_NAMED) {
+      model.notes.push(`#${pr.number} names ${tied.length} issues, over the limit of ${MAX_NAMED}, so closed issues it names were not checked.`)
+      continue
+    }
+    for (const { number } of others) beyond.set(number, [...(beyond.get(number) ?? []), pr.number])
+  }
+
+  const merged = new Set([...ties.values()].flat().map(t => t.pr).filter(p => p.state === 'MERGED'))
+  const landings = await readLandings(host, [...merged], listing.pullRequests, defaultBranch)
+  const answers = new Map<number, HostComment>()
+  for (const issue of issues) {
+    if (waitingLabel(issue) === undefined) continue
+    const answer = answerTo(await host.listComments(issue.number))
+    if (answer) answers.set(issue.number, answer)
+  }
+  const named = beyond.size ? await host.getIssues([...beyond.keys()]) : new Map<number, HostIssue>()
+  for (const [number, prs] of beyond) {
+    if (named.get(number)?.state === 'closed') warn(number, 'closed-with-open-pr', ascending(prs))
+  }
+
+  // Everything is read; only now is anything written.
+  let stopped: string | undefined
+  /** Makes one write; what went wrong when it fails. */
+  const write = async (action: () => Promise<unknown>): Promise<string | undefined> => {
+    if (stopped !== undefined) return `Not tried: the run stopped. ${stopped}`
+    try {
+      await action()
+    } catch (e) {
+      if (!(e instanceof RanniError)) throw e
+      if (e instanceof HostError && STOPPING.includes(e.kind)) stopped = e.message
+      return e.message
+    }
+  }
+
+  for (let issue of issues) {
+    const { number } = issue
+    const answer = answers.get(number)
+    if (answer) {
+      const label = waitingLabel(issue)!
+      const failure = o.dryRun
+        ? undefined
+        : await write(() => afterWrite(`The label ${label} was not removed.`, host.removeLabel(number, label)))
+      if (failure !== undefined) {
+        model.failed.push({ id: id(number), reason: failure })
+        continue
+      }
+      model.answered.push({ id: id(number), by: answer.author })
+      issue = { ...issue, labels: issue.labels.filter(l => l !== label) }
+    }
+
+    const verdict = judge(issue, ties.get(number) ?? [], landings, elsewhere.open.get(number) ?? [])
+    if (verdict.action === 'warn') warn(number, verdict.code, verdict.prs, verdict.elsewhere)
+    if (verdict.action !== 'close') continue
+    const closed: ReconcileModel['closed'][number] = { id: id(number), provedBy: verdict.provedBy }
+    if (o.dryRun) {
+      model.closed.push(closed)
+      continue
+    }
+    // Closed first, so that a failure cannot repeat the comment on every run.
+    const failure = await write(() => host.closeIssue(number, 'completed'))
+    if (failure !== undefined) {
+      model.failed.push({ id: id(number), reason: failure })
+      continue
+    }
+    model.closed.push(closed)
+    const comment = `${RECONCILE_MARKER}\nClosed by \`ranni reconcile\`: ${proof(verdict.provedBy, defaultBranch)}.`
+    const uncommented = await write(() => host.addComment(number, comment))
+    if (uncommented !== undefined) {
+      closed.commented = false
+      model.notes.push(`${closed.id} was closed, but the comment saying why was not posted. ${uncommented}`)
+    }
+  }
+  model.warnings.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)))
+  return model
+}
+
+/** Whether some write failed. */
+export const reconcileFailed = (m: ReconcileModel) => m.failed.length > 0 || m.closed.some(c => c.commented === false)
+
+export function renderReconcile(m: ReconcileModel): string {
+  const landed = (provedBy: Proof[]) =>
+    provedBy.map(({ pr, via }) => (via.length ? `#${pr} (carried by ${and(via.map(n => `#${n}`))})` : `#${pr}`))
+  const label = m.dryRun ? 'the label waiting would be removed' : 'the label waiting was removed'
+  const lines = [
+    ...m.answered.map(a => ({ id: a.id, text: `Answered by @${a.by}: ${label}.` })),
+    ...m.closed.map(c => ({ id: c.id, text: `${m.dryRun ? 'Would close' : 'Closed'}: the work landed in ${and(landed(c.provedBy))}.` })),
+    ...m.warnings,
+    ...m.failed.map(f => ({ id: f.id, text: `Failed: ${f.reason}` })),
+  ].sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)))
+  return [
+    ...m.notes.map(n => `! ${n}`),
+    ...lines.map(l => `${l.id}  ${l.text}`),
+    ...(lines.length ? [] : ['Nothing to close, and nothing needs attention.']),
+    ...(m.dryRun ? ['Dry run: nothing was written.'] : []),
+  ].map(printable).join('\n') + '\n'
+}
