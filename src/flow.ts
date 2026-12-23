@@ -5,12 +5,21 @@ import type { HostIssue, HostPullRequest, HostService } from './host/types'
 import { cutTitle, slugOf } from './import'
 import { findOpenIssue, given } from './item'
 import { questionOf } from './markers'
-import { branchIssue, declaredRefs, unlinked } from './refs'
+import { branchIssue, declaredRefs, mentionedRefs, unlinked } from './refs'
 import { readIssueRepository, waitingLabel, type Deps } from './status'
 
 export function branchFor(issue: { number: number; title: string }): string {
   const slug = slugOf(issue.title)
   return slug ? `issue/${issue.number}-${slug}` : `issue/${issue.number}`
+}
+
+const titleLine = (title: string) => title.replace(/[\r\n]+/g, ' ').trim()
+
+/** The pull request's title from the issue's, which may be a stranger's: it must tie no other issue. Pure. */
+export function defaultTitle(issue: { number: number; title: string }, host: Pick<HostService, 'repo' | 'issueUrl' | 'limits'>): string {
+  const title = titleLine(cutTitle(unlinked(issue.title, host.repo), host.limits.title))
+  // Judged by the parser that ties, so no spelling has to be foreseen here.
+  return mentionedRefs(title, { repo: host.repo, issueUrl: host.issueUrl }).length ? `Work on #${issue.number}` : title
 }
 
 /** The issue, when work on it may go on: it is open and asks no question. */
@@ -118,9 +127,7 @@ export async function runSubmit(
   const description = existing
     ? declares(existing.body) ? undefined : withLine(existing.body)
     : text.split('\n').at(-1) === line && declares(text) ? text : withLine(text)
-  // An issue's title may be a stranger's: as the default it must tie no other issue.
-  const fallback = () => cutTitle(unlinked(issue.title, host.repo), host.limits.title)
-  const title = (o.title ?? fallback()).replace(/[\r\n]+/g, ' ').trim()
+  const title = o.title === undefined ? defaultTitle(issue, host) : titleLine(o.title)
   if (!existing && (!title || title.length > host.limits.title)) {
     throw new RanniError(`The title must have between 1 and ${host.limits.title} characters.`)
   }

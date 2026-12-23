@@ -3,11 +3,11 @@ import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { main } from '../src/cli'
 import { tiedIssues } from '../src/evidence'
-import { branchFor } from '../src/flow'
-import { HostError } from '../src/host/types'
+import { branchFor, defaultTitle } from '../src/flow'
+import { HostError, type HostPullRequest } from '../src/host/types'
 import { WAITING_MARKER } from '../src/markers'
 import { fakeHost } from './fake-host'
-import { githubFake, HOSTILE, LIVE } from './hostile'
+import { githubFake, HOSTILE, LIVE, randomTexts } from './hostile'
 import { cloneRepo, commit, git, gitRunner } from './repo'
 
 type Host = ReturnType<typeof fakeHost>
@@ -169,17 +169,39 @@ describe('submit', () => {
     expect(pr!.title.replaceAll('\u200b', '')).toBe('Fix login, closes #3')
   })
 
-  test('no default title that once got through ties another issue', async () => {
+  /** Every title made of the texts, and what a pull request with it is tied to beside its own issue. */
+  function titled(texts: string[]) {
+    const host = githubFake()
+    const from = { repo: host.repo, issueUrl: host.issueUrl }
+    return texts.map(text => {
+      const title = defaultTitle({ number: 12, title: text }, host)
+      const pr = { title, body: 'Closes #12', head: BRANCH } as HostPullRequest
+      return { text, title, others: tiedIssues(pr, host.repo, from).filter(t => t.number !== 12) }
+    })
+  }
+
+  test('no default title that once got through, and no random one, ties another issue', () => {
+    const all = titled([...HOSTILE, ...randomTexts(20_000, 7)])
+    expect(all.filter(t => t.others.length)).toEqual([])
+    expect(all.filter(t => t.title !== 'Work on #12' && LIVE.some(live => live.test(t.title)))).toEqual([])
+    // The fixed title is the exception: an ordinary title is kept.
+    expect(all.filter(t => t.title === 'Work on #12').length).toBeLessThan(all.length / 20)
+  })
+
+  test('a title that still names an issue once neutralized becomes a fixed one', async () => {
     const repo = await started()
-    for (const title of HOSTILE) {
+    for (const title of ['closes https://github*.com/o/r/issues/3', 'closes https://github_.com/x/y/issues/3']) {
       const host = githubFake({ issues: [{ number: 12, title, trusted: false }] })
       expect((await ranni(repo, host, ['submit'])).code).toBe(0)
-      const { pullRequests: [pr] } = await host.listPullRequests({ limit: 1 })
-      expect({ title, ties: tiedIssues(pr!, host.repo, { repo: host.repo, issueUrl: host.issueUrl }) })
-        .toEqual({ title, ties: [{ number: 12, closes: true }] })
-      for (const live of LIVE) expect(pr!.title).not.toMatch(live)
+      expect(host.writes[0]!.args[0]).toMatchObject({ title: 'Work on #12' })
     }
-  }, 60_000)
+  })
+
+  test('a long hostile title takes linear time', () => {
+    const started = performance.now()
+    titled(['[', '![](', '*_', 'https://github*.com/', 'github.com', 'GH-1', '#1', '\\', '&'].map(p => p.repeat(70_000 / p.length)))
+    expect(performance.now() - started).toBeLessThan(1_000)
+  })
 
   test('a title the caller gives stays as it is', async () => {
     const repo = await started()

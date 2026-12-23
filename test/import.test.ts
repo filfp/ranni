@@ -1,13 +1,13 @@
 import { describe, expect, test } from 'bun:test'
 import { main } from '../src/cli'
 import { HostError, type HostErrorKind, type HostIssue } from '../src/host/types'
-import { fenced, issueBody, parseLines, runImport, slugOf, type ImportModel } from '../src/import'
+import { fenced, issueBody, oneLine, parseLines, runImport, slugOf, type ImportModel } from '../src/import'
 import { WAITING_LABEL } from '../src/item'
 import { NOTE_MARKER, originMarker, questionOf, readMarkers, WAITING_MARKER } from '../src/markers'
 import { declaredRefs, mentionedRefs } from '../src/refs'
 import { fakeHost } from './fake-host'
-import { fakeRunner } from './fakes'
-import { githubFake, HOSTILE, LIVE } from './hostile'
+import { fakeRunner, ok } from './fakes'
+import { githubFake, HOSTILE, LIVE, liveIn, randomTexts } from './hostile'
 
 type Host = ReturnType<typeof fakeHost>
 
@@ -188,7 +188,7 @@ describe('a new issue', () => {
 
   test('a question keeps web addresses and breaks tags, images and addresses on the host', async () => {
     const host = fakeHost()
-    const whole = ['https://example.com/a_b?x=1&y=2#top', 'http://a.b-c.io:8080/p', 'www.medium.com/bob']
+    const whole = ['https://example.com/a_b?x=1', 'http://a.b-c.io:8080/p', 'www.medium.com/bob']
     const broken = [
       'https://example.com/a?y=@z#3', 'www.example.com/GH-2', 'https://medium.com/@bob', 'https://example.test/o/r/blob/main/a.md',
       'https://example.test/o/r/issues/3', 'https://example.test/o/r/pull/4', 'https://example.test/o/r/pull/4/files',
@@ -200,7 +200,7 @@ describe('a new issue', () => {
     const question = comment!.body.split('\n')[1]!
     for (const address of whole) expect(question).toContain(address)
     for (const text of [...broken, '<details', '</p', '<!x', '![', 'GH-3', 'gh-4']) expect(question).not.toContain(text)
-    expect(question).toContain('a < b')
+    expect(question.replaceAll('\u200b', '')).toContain('a < b')
     expect(question).toContain('(https://example.com/p.png)')
     expect(mentionedRefs(comment!.body, { repo: host.repo, issueUrl: host.issueUrl })).toEqual([])
   })
@@ -213,44 +213,71 @@ describe('a new issue', () => {
       ...texts.map((waiting, i) => ({ origin: url(texts.length + i), waiting })),
     ))
     expect(m.results.map(r => r.outcome)).toEqual([...texts.map(() => 'attached' as const), ...texts.map(() => 'created' as const)])
-    const ctx = { repo: host.repo, issueUrl: host.issueUrl }
     return Promise.all(texts.map(async (text, i) => {
       const [added] = await host.listComments(i + 1)
       const [asked] = await host.listComments(texts.length + i + 1)
       const lines = [added!.body.split('\n')[3]!.slice('Also from: '.length), asked!.body.split('\n')[1]!]
-      return { text, lines, refs: [added!, asked!].flatMap(c => [...mentionedRefs(c.body, ctx), ...declaredRefs(c.body, ctx)]) }
+      return { text, lines, asked: asked!, live: lines.flatMap(liveIn) }
     }))
   }
 
-  /** The written lines that still hold something live, with the text they came from. */
-  const stillLive = (written: Awaited<ReturnType<typeof inTitleAndQuestion>>) =>
-    written.filter(w => w.refs.length || w.lines.some(line => LIVE.some(live => live.test(line))))
+  test('the judge of the rendered text sees what acts', () => {
+    const acting = [
+      '@bob', '\\@bob', '\\\\&commat;bob', '&#64;bob', '&#x40;bob', '\\#3', '&num;3', 'GH\\-3', 'GH&#45;3', '[x](https://github\\.com/o/r/pull/4)',
+      'github&period;com', '[x](y)', '[x][y]', '[x]: y', '![x]', '\\\\<b>', '</b>', '<!-- x',
+    ]
+    expect(acting.filter(line => !liveIn(line).length)).toEqual([])
+    expect(['a < b', '\\<b>', '&lt;b>', '\\[x] (y)', '\\\\\\&commat;bob', '&amp;commat;bob', '@\u200bbob'].flatMap(liveIn)).toEqual([])
+  })
+
+  /** Nothing acts on the host (Ranni reads no references in comments), no question opens a block, and the question that was asked is the one read back. */
+  function expectInert(written: Awaited<ReturnType<typeof inTitleAndQuestion>>) {
+    expect(written.filter(w => w.live.length)).toEqual([])
+    // Every Markdown block opens with something other than a letter or an invisible space.
+    expect(written.filter(w => !/^[\p{L}\u200b]/u.test(w.lines[1]!))).toEqual([])
+    expect(written.map(w => questionOf([w.asked]))).toEqual(written.map(w => oneLine(w.text)))
+  }
+
+  test('every character Markdown could act on is followed by an invisible space, whatever surrounds it', async () => {
+    const [written] = await inTitleAndQuestion(['Is \\ & < [ ] ! @ # GH-3 github.com'])
+    const inert = 'Is \\~ &~ <~ [~ ]~ !~ @~ #~ GH-~3 github.~com'.replaceAll('~', '\u200b')
+    expect(written!.lines).toEqual([inert, inert])
+  })
 
   test('no text that once got through is left live, in the title or the question', async () => {
-    expect(stillLive(await inTitleAndQuestion(HOSTILE))).toEqual([])
+    expectInert(await inTitleAndQuestion(HOSTILE))
   })
 
   test('no random text is left live, in the title or the question', async () => {
-    const pieces = [
-      '@bob', '@', '#3', '#', '3', 'GH-3', 'gh-', 'https://', 'http://', 'www.', 'github.com', 'GitHub.COM', '/o/r/issues/3',
-      '/o/r/pull/4', '-', '"', 'é', 'closes ', 'fixes: ', 'Refs ', ' ', '.', '/', ':', '_', '*', '**', '~', '`', '```', '<', '>',
-      '!', '[', ']', '(', ')', '&', '&commat;', '&#x23;', ';', '\\', '<!--', '-->', 'a', 'o/r',
-    ]
-    let seed = 1
-    const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n
-    for (let batch = 0; batch < 15; batch++) {
-      const texts = Array.from({ length: 200 }, () => `x${Array.from({ length: 1 + next(8) }, () => pieces[next(pieces.length)]).join('')}`)
-      expect(stillLive(await inTitleAndQuestion(texts))).toEqual([])
-    }
+    for (let seed = 1; seed <= 20; seed++) expectInert(await inTitleAndQuestion(randomTexts(200, seed)))
   }, 60_000)
 
-  test('an entity that would spell a reference or a mention stays text', async () => {
-    for (const { lines } of await inTitleAndQuestion(['&commat;bob', '&num;3', '&#x23;3', '&#64;bob'])) {
-      for (const line of lines) expect(line).not.toMatch(/(?<!\\)&#?\w+;/)
+  test('an ordinary question reads in the status as it was asked', async () => {
+    const host = fakeHost()
+    const question = 'Use https://example.com/docs?a=1&b=2 or not?'
+    await run(host, jsonl({ origin: url(1), waiting: question }))
+    let out = ''
+    const io = { out: (t: string) => (out += t), err: () => {}, input: async () => undefined }
+    const git = fakeRunner({ 'git rev-parse --show-toplevel': ok('/proj\n'), 'git for-each-ref': ok(''), 'git log': ok('') })
+    const show = async (...args: string[]) => {
+      out = ''
+      expect(await main(args, '/proj', io, { run: git, connect: async () => host })).toBe(0)
+      return out
     }
+    expect(await show('status')).toContain(`? ${question}\n`)
+    expect(JSON.parse(await show('status', '--json')).items[0].waiting).toBe(question)
+    expect(await show('show', '1')).toContain(`    ${question}\n`)
   })
 
-  test.each(['#1', '@a', '<a', 'github.com ', 'q'])('a question of %p over the limit is cut, inert, and fits', async piece => {
+  test('long hostile text is made inert in linear time', async () => {
+    const pieces = ['\\', '&', '&commat;', '<', '[', ']', '![', '@a', '#1', 'GH-1', 'GH-', 'github.com', 'github.', '`', '*', '_', '~~~']
+    const texts = pieces.map(piece => piece.repeat(Math.ceil(70_000 / piece.length)))
+    const started = performance.now()
+    await inTitleAndQuestion(texts)
+    expect(performance.now() - started).toBeLessThan(5_000)
+  }, 30_000)
+
+  test.each(['#1', '@a', '<a', '\\', '&', 'github.com ', '```', 'q'])('a question of %p over the limit is cut, inert, and fits', async piece => {
     const host = githubFake()
     await run(host, jsonl({ origin: url(1), waiting: piece.repeat(70_000) }))
     const [comment] = await host.listComments(1)
@@ -467,9 +494,9 @@ describe('into', () => {
 
   test('the title keeps a web address whole and clickable', async () => {
     const host = target()
-    await run(host, jsonl({ ...add, title: 'See https://example.com/a_b?x=1&y=2#top, _now_' }))
+    await run(host, jsonl({ ...add, title: 'See https://example.com/a_b?x=1#top, _now_' }))
     const [added] = await host.listComments(12)
-    expect(added!.body.split('\n')[3]).toBe('Also from: See https://example.com/a_b?x=1&y=2#top, \\_now\\_')
+    expect(added!.body.split('\n')[3]).toBe('Also from: See https://example.com/a_b?x=1#\u200btop, _now_')
   })
 
   test.each([

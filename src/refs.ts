@@ -199,19 +199,30 @@ export function branchIssue(branch: string): number | undefined {
   return Number.isSafeInteger(number) && number > 0 ? number : undefined
 }
 
+/** Breaks up what a host or Ranni would act on, and is taken out again where a question is read. */
+export const INVISIBLE = '\u200b'
+
 /** What a host or Ranni reads as a mention or a reference, up to where a space breaks it. */
 const LIVE = /@(?=[\p{L}\p{N}])|#(?=\d)|GH-(?=\d)/giu
 
 /**
- * Text by others, for a place a host reads, with what could act broken by an invisible space: every mention,
- * every reference and every occurrence of the host's name, so that no address on the host is live. It has no
- * exceptions, inside a web address too. `markup` rewrites the text first. Pure.
+ * Plain text by others with every mention, every reference and every occurrence of the host's name broken by an
+ * invisible space, inside a web address too. Pure.
  */
-export function unlinked(text: string, repo: RepoRef, markup: (text: string) => string = same => same): string {
+export function unlinked(text: string, repo: RepoRef): string {
   const host = new RegExp(repo.host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi')
   // After the last dot, or after the first character of a name without one.
   const at = repo.host.lastIndexOf('.') + 1 || 1
-  return markup(text)
-    .replace(LIVE, '$&\u200b')
-    .replace(host, name => `${name.slice(0, at)}\u200b${name.slice(at)}`)
+  return text
+    .replace(LIVE, `$&${INVISIBLE}`)
+    .replace(host, name => `${name.slice(0, at)}${INVISIBLE}${name.slice(at)}`)
+}
+
+/**
+ * Text by others for a place that is read as Markdown. An invisible space follows every character that an escape,
+ * an entity, a tag, a link, an image, a mention or a reference needs, whatever surrounds it. Nothing is escaped,
+ * so nothing in the text can undo it. Emphasis and code spans still format. Pure.
+ */
+export function inertMarkdown(text: string, repo: RepoRef): string {
+  return unlinked(text.replace(/[\\&<[\]!@#]/g, `$&${INVISIBLE}`), repo)
 }

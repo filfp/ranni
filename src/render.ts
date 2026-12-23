@@ -19,8 +19,8 @@ export function formatAge(seconds: number): string {
 
 const plural = (n: number, w: string, many = `${w}s`) => `${n} ${n === 1 ? w : many}`
 
-/** Control characters past C0, and the ones that reorder text. */
-const UNSAFE = '\\x7f-\\x9f\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069'
+/** Control characters past C0, the invisible space, and the characters that reorder text. */
+const UNSAFE = '\\x7f-\\x9f\\u061c\\u200b\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069'
 const DROPPED = new RegExp(`[\\x00-\\x1f${UNSAFE}]`, 'g')
 const ESCAPED = new RegExp(`[${UNSAFE}]`, 'g')
 
@@ -35,7 +35,7 @@ export function renderJson(model: object): string {
 
 /**
  * Titles, names and questions are written by others and reach the terminal. Line breaks and tabs become a
- * space; other control characters, and the ones that reorder text, are dropped.
+ * space; other control characters, the invisible space, and the characters that reorder text are dropped.
  */
 export const printable = (line: string) => line.replace(/[\t\r\n]+/g, ' ').replace(DROPPED, '')
 const printed = (lines: string[]) => lines.map(printable).join('\n') + '\n'

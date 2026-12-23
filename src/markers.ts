@@ -1,4 +1,5 @@
 import type { HostComment } from './host/types'
+import { INVISIBLE } from './refs'
 
 export const WAITING_MARKER = '<!-- ranni:waiting -->'
 export const NOTE_MARKER = '<!-- ranni:note -->'
@@ -48,7 +49,10 @@ export function readMarkers(text: string): { origins: string[]; waiting: boolean
   return { origins, waiting, byRanni, rest: text.slice(at) }
 }
 
-/** The question: first text line of the newest trusted comment opening with the waiting marker. */
+/**
+ * The question: first text line of the newest trusted comment opening with the waiting marker, without the
+ * invisible spaces import puts in it.
+ */
 export function questionOf(comments: HostComment[]): string | undefined {
   let newest: { createdAt: string; rest: string } | undefined
   for (const { body, trusted, createdAt } of comments) {
@@ -56,5 +60,5 @@ export function questionOf(comments: HostComment[]): string | undefined {
     const { waiting, rest } = readMarkers(body)
     if (waiting && (!newest || createdAt >= newest.createdAt)) newest = { createdAt, rest }
   }
-  return newest?.rest.split('\n').find(line => line.trim())?.trim()
+  return newest?.rest.replaceAll(INVISIBLE, '').split('\n').find(line => line.trim())?.trim()
 }

@@ -2,7 +2,7 @@ import { RanniError } from './errors'
 import { HostError, type HostIssue, type HostService, type RepoRef } from './host/types'
 import { afterWrite, WAITING_LABEL } from './item'
 import { NOTE_MARKER, originMarker, readMarkers, sameOrigin, WAITING_MARKER } from './markers'
-import { unlinked } from './refs'
+import { inertMarkdown, INVISIBLE } from './refs'
 import { printable } from './render'
 import { MAX_NUMBER, parseId, readIssueRepository, slug, type Deps } from './status'
 
@@ -147,30 +147,16 @@ export function issueBody(item: ImportItem, limit: number): string {
 
 export const cutTitle = (title: string, limit: number) => (title.length <= limit ? title : `${prefix(title, limit - 1)}…`)
 
-/** An `&` that opens an entity, which could spell a mention or a reference. */
-const ENTITY = /&(?=#?[A-Za-z0-9]+;)/g
-
-/**
- * In a title outside a fence, Markdown is to read none of it as structure. A `_` between letters or digits, and
- * a `&` that opens no entity, are none, and stay as they are.
- */
-const escaped = (text: string) =>
-  text.replace(/[\\`*[\]~>]|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, '\\$&').replace(ENTITY, '\\&').replace(/</g, '&lt;')
-
-/** In a question, no HTML, so no marker either, and no image. */
-const untagged = (text: string) =>
-  text.replace(ENTITY, '\\&').replace(/<(?=[A-Za-z/!?])/g, '&lt;').replace(/!(?=\[)/g, '!\u200b')
-
 /** The comment an `into` line adds (002-import, "Into an existing issue"). */
 function intoComment(item: ImportItem, repo: RepoRef, limits: HostService['limits']): string {
-  const title = unlinked(cutTitle(item.title, limits.title), repo, escaped)
+  const title = inertMarkdown(cutTitle(item.title, limits.title), repo)
   return withSource(`${NOTE_MARKER}\n${originMarker(item.origin)}\n\nAlso from: ${title}\n\n`, item.body, limits.body)
 }
 
 /** The comment that asks a line's question, as `ranni wait` writes it, with the stranger's text made inert. */
 function questionComment(question: string, repo: RepoRef, limit: number): string {
-  // No fence, which would hide the notice of a cut.
-  const inert = (text: string) => unlinked(text.replace(/^(?=```|~~~)/, '\\'), repo, untagged)
+  // Every Markdown block opens with something other than a letter; a fence would hide the question or a cut's notice.
+  const inert = (text: string) => inertMarkdown(text, repo).replace(/^(?!\p{L})/u, INVISIBLE)
   // Cut first and made inert after, so that a cut splits nothing added here; the finished comment is measured.
   return within(`${WAITING_MARKER}\n`, question, limit, inert)
 }
