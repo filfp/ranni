@@ -138,8 +138,10 @@
       Ranni marker. Agents often write with the developer's own account, so every comment
       Ranni writes opens with a marker, with no exception, which tells the two apart. A note
       written by hand must open with <code>&lt;!-- ranni:note --&gt;</code> too, or it reads as
-      an answer. <code>ranni reconcile</code> removes the label when a trusted person answered;
-      <code>ranni resume</code> removes it by hand.
+      an answer. A bot's comment is never an answer, and there is none while a newer comment
+      opens with the waiting marker but comes from outside. <code>ranni reconcile</code> removes the label when a trusted person answered;
+      <code>ranni resume</code> removes it by hand. To ask again, use <code>ranni wait</code>: a
+      label added by hand over a question already answered is removed on the next run.
     </p>
     <p>
       Escalation becomes data the developer reads when they choose, and answers where they
@@ -349,12 +351,12 @@
       </thead>
       <tbody>
         <tr><td><code>reopened</code></td><td>Reopened after the work landed, or at an unknown landing time</td></tr>
-        <tr><td><code>open-pr</code></td><td>Work landed, and a tied pull request is still open, in the root repository or a submodule</td></tr>
+        <tr><td><code>open-pr</code></td><td>A completing pull request landed, and a tied one is still open, in the root repository or a submodule</td></tr>
         <tr><td><code>partial</code></td><td>Some completing pull requests landed, others did not</td></tr>
         <tr><td><code>no-keyword</code></td><td>Tied pull requests landed, none says it completes the issue</td></tr>
         <tr><td><code>edited-after-merge</code></td><td>The completing pull request's body was edited after its merge</td></tr>
         <tr><td><code>doubt</code></td><td>The <a href="#landing">doubt</a> of landing rule 3</td></tr>
-        <tr><td><code>waiting</code></td><td>Work landed, and the issue still asks a question nobody answered</td></tr>
+        <tr><td><code>waiting</code></td><td>A completing pull request landed, and the issue still asks a question nobody answered</td></tr>
         <tr><td><code>closed-unmerged</code></td><td>Its only pull requests were closed without merging</td></tr>
         <tr><td><code>closed-with-open-pr</code></td><td>The issue is closed and an open pull request still says it completes it</td></tr>
       </tbody>
@@ -367,6 +369,7 @@
       <li>Only pull requests of the root repository prove that work landed. An issue completed from a submodule is left to the host's own closing.</li>
       <li>From submodules it reads the open pull requests, only for the <code>open-pr</code> warning.</li>
       <li>A submodule it cannot read, or that is not checked out, gives a note and does not stop a close. This is common in the workflow, whose checkout does not fetch submodules by default and whose token usually cannot read other private repositories. There, an issue can close while a submodule's pull request for it is still open.</li>
+      <li>It reads each issue again right before it writes to it, and leaves it alone when a person closed it, asked something or changed it in the meantime. A pull request opened during the run is not seen until the next one.</li>
       <li>Running it again changes nothing. <code>--dry-run</code> reports the same without writing.</li>
       <li>A close that fails is reported, the others still close, and the exit status is 1. Warnings alone exit 0.</li>
     </ul>
