@@ -496,11 +496,11 @@
         </tr>
         <tr>
           <td><code>ranni start &lt;id&gt; [--from &lt;branch&gt;]</code></td>
-          <td>Creates the issue's branch, or switches to it when it already exists locally, and installs the hook. It refuses an issue that is closed or <code>waiting</code>.</td>
+          <td>Creates the issue's branch, or switches to it when it already exists, locally or on <code>origin</code> as last fetched, and installs the hook. It refuses an issue that is closed or <code>waiting</code>.</td>
         </tr>
         <tr>
           <td><code>ranni submit [--part] [--base &lt;branch&gt;] [--title &lt;title&gt;] [--draft]</code></td>
-          <td>Pushes the branch and opens its pull request. The base defaults to the default branch and the title to the issue's. When the branch already has an open pull request, it adds the missing line to that body and keeps the rest. It refuses an issue that is <code>waiting</code>.</td>
+          <td>Pushes the branch and opens its pull request. The base defaults to the default branch and the title to the issue's. When the branch already has an open pull request, it adds the missing line to that body and keeps the rest. It refuses an issue that is closed or <code>waiting</code>.</td>
         </tr>
         <tr>
           <td><code>ranni check --pr &lt;n&gt;</code></td>
