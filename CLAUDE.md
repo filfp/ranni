@@ -7,9 +7,6 @@ repository's Git host. The contract is
 Read it before changing behavior, especially "State is derived, never stored", "The process runs in
 code" and "Regression alarms".
 
-**Do not release it** until the consumers' plan and the migration plan are ready: installing it
-hides existing ticket files.
-
 ## Stack
 
 Bun, TypeScript (strict, `moduleResolution: bundler`), `@octokit/core` with
