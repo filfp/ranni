@@ -75,7 +75,7 @@ const PR_LIMIT = 200
 /** How many issues have their comments read at once. */
 const COMMENT_READS = 5
 /** Hosts number issues in 32 bits; a larger `#N` in a stranger's text would fail the whole lookup. */
-const MAX_NUMBER = 2 ** 31 - 1
+export const MAX_NUMBER = 2 ** 31 - 1
 
 export function parseId(s: string): number {
   const n = Number(/^#?(\d+)$/.exec(s)?.[1])
@@ -208,7 +208,9 @@ async function readQuestions(host: HostService, issues: HostIssue[]): Promise<Ma
   return questions
 }
 
-const isWaiting = (i: HostIssue) => i.labels.some(l => l.toLowerCase() === 'waiting')
+/** The waiting label under the name the issue carries it; undefined when it does not wait. */
+export const waitingLabel = (i: HostIssue) => i.labels.find(l => l.toLowerCase() === 'waiting')
+const isWaiting = (i: HostIssue) => waitingLabel(i) !== undefined
 
 /** The open issues an issue's body mentions. */
 function mentioned(issue: HostIssue, ctx: RefContext, open: Map<number, HostIssue>): HostIssue[] {

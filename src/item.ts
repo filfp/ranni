@@ -1,14 +1,11 @@
 import { RanniError } from './errors'
 import type { HostComment, HostIssue, HostService } from './host/types'
 import { NOTE_MARKER, WAITING_MARKER } from './markers'
-import { readIssueRepository, slug } from './status'
+import { MAX_NUMBER, readIssueRepository, slug, waitingLabel } from './status'
 
 export const WAITING_LABEL = { name: 'waiting', color: 'd93f0b', description: 'Waiting on a decision (Ranni)' }
 
 export type Item = HostIssue & { comments: HostComment[] }
-
-/** Hosts number issues in 32 bits; a larger number would fail the lookup. */
-const MAX_NUMBER = 2 ** 31 - 1
 
 /** Text given by the caller, without trailing white space; undefined when there is none. */
 function given(text: string | undefined): string | undefined {
@@ -41,19 +38,23 @@ async function findIssue(host: HostService, number: number): Promise<HostIssue> 
   return issue
 }
 
-async function findOpenIssue(host: HostService, number: number): Promise<void> {
-  if ((await findIssue(host, number)).state === 'closed') throw new RanniError(`#${number} is closed.`)
+async function findOpenIssue(host: HostService, number: number): Promise<HostIssue> {
+  const issue = await findIssue(host, number)
+  if (issue.state === 'closed') throw new RanniError(`#${number} is closed.`)
+  return issue
 }
 
-/** A write that follows another: its failure says what is already done. */
-async function afterWrite(done: string, write: Promise<void>): Promise<void> {
+/** A write that follows another: its failure says what is already done, and what to do next. */
+async function afterWrite(done: string, write: Promise<void>, next = ''): Promise<void> {
   try {
     await write
   } catch (e) {
     if (!(e instanceof RanniError)) throw e
-    throw new RanniError(`${done} ${e.message}`)
+    throw new RanniError([done, e.message, next].filter(Boolean).join(' '))
   }
 }
+
+const again = (command: string) => `Run ${command} again without the text, so the note is not posted twice.`
 
 export async function showItem(host: HostService, number: number): Promise<Item> {
   const issue = await findIssue(host, number)
@@ -94,22 +95,27 @@ export async function waitItem(host: HostService, number: number, question: stri
 
 export async function resumeItem(host: HostService, number: number, text?: string): Promise<{ comment?: HostComment }> {
   const body = noteComment(host, text)
-  await findOpenIssue(host, number)
+  const label = waitingLabel(await findOpenIssue(host, number)) ?? WAITING_LABEL.name
   const comment = body === undefined ? undefined : await host.addComment(number, body)
-  const removal = host.removeLabel(number, WAITING_LABEL.name)
+  const removal = host.removeLabel(number, label)
   if (!comment) await removal
-  else await afterWrite(`The comment was posted on #${number}, but the label ${WAITING_LABEL.name} was not removed.`, removal)
+  else {
+    await afterWrite(`The comment was posted on #${number}, but the label ${label} was not removed.`, removal, again(`ranni resume ${number}`))
+  }
   return { comment }
 }
 
 export async function closeItem(
   host: HostService, number: number, reason: 'completed' | 'not-planned', text?: string,
-): Promise<{ alreadyClosed: boolean }> {
+): Promise<{ alreadyClosed: boolean; textDropped?: boolean }> {
   const body = noteComment(host, text)
-  if ((await findIssue(host, number)).state === 'closed') return { alreadyClosed: true }
+  if ((await findIssue(host, number)).state === 'closed') return { alreadyClosed: true, textDropped: body !== undefined }
   if (body !== undefined) await host.addComment(number, body)
   const closing = host.closeIssue(number, reason)
   if (body === undefined) await closing
-  else await afterWrite(`The comment was posted on #${number}, but the issue was not closed.`, closing)
+  else {
+    const flag = reason === 'not-planned' ? ' --not-planned' : ''
+    await afterWrite(`The comment was posted on #${number}, but the issue was not closed.`, closing, again(`ranni close ${number}${flag}`))
+  }
   return { alreadyClosed: false }
 }

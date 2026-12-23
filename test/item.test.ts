@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'bun:test'
+import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { main } from '../src/cli'
 import { HostError } from '../src/host/types'
+import { INPUT_WAIT_MS, readInput } from '../src/input'
 import { NOTE_MARKER, questionOf, WAITING_MARKER } from '../src/markers'
 import { WAITING_LABEL } from '../src/item'
 import { fakeHost } from './fake-host'
@@ -129,6 +132,14 @@ describe('resume', () => {
     expect(r.err).toContain('The comment was posted on #12')
     expect(r.err).toContain('label waiting was not removed')
     expect(r.err).toContain('No network.')
+    expect(r.err).toContain('Run ranni resume 12 again without the text, so the note is not posted twice.')
+  })
+
+  test('removes the label under the name the issue carries', async () => {
+    const host = open({ labels: ['bug', 'Waiting'] })
+    expect((await ranni(host, ['resume', '12'])).code).toBe(0)
+    expect(host.writes).toEqual([{ method: 'removeLabel', args: [12, 'Waiting'] }])
+    expect((await host.getIssues([12])).get(12)!.labels).toEqual(['bug'])
   })
 })
 
@@ -149,8 +160,18 @@ describe('close', () => {
   })
 
   test('on a closed issue says so and writes nothing', async () => {
+    for (const stdin of [undefined, ' \n']) {
+      const host = shut()
+      expect(await ranni(host, ['close', '12'], stdin)).toEqual({ code: 0, out: '#12 is already closed.\n', err: '' })
+      expect(host.writes).toEqual([])
+    }
+  })
+
+  test('on a closed issue says the text was not posted', async () => {
     const host = shut()
-    expect(await ranni(host, ['close', '12'], 'Text')).toEqual({ code: 0, out: '#12 is already closed.\n', err: '' })
+    expect(await ranni(host, ['close', '12'], 'Text')).toEqual({
+      code: 0, out: '#12 is already closed. The text was not posted; ranni note works on a closed issue.\n', err: '',
+    })
     expect(host.writes).toEqual([])
   })
 
@@ -160,6 +181,9 @@ describe('close', () => {
     expect(r.code).toBe(1)
     expect(r.err).toContain('The comment was posted on #12')
     expect(r.err).toContain('the issue was not closed')
+    expect(r.err).toContain('Run ranni close 12 again without the text, so the note is not posted twice.')
+    const skipped = fakeHost({ issues: [{ number: 12 }], ...failing('closeIssue') })
+    expect((await ranni(skipped, ['close', '12', '--not-planned'], 'Text')).err).toContain('Run ranni close 12 --not-planned again without the text')
     const bare = fakeHost({ issues: [{ number: 12 }], ...failing('closeIssue') })
     expect((await ranni(bare, ['close', '12'])).err).toBe('ranni: No network.\n')
   })
@@ -295,10 +319,103 @@ describe('arguments', () => {
     expect(host.writes).toEqual([])
   })
 
+  test('an unknown option says how to pass text that starts with a dash', async () => {
+    expect((await ranni(open(), ['new', '-v is broken'])).err).toBe(
+      'ranni: Unknown option -v is broken. Put -- before text that starts with a dash.\n',
+    )
+  })
+
+  test('-- ends the options', async () => {
+    const host = open()
+    expect((await ranni(host, ['new', '--json', '--', '--json is broken'])).code).toBe(0)
+    expect((await ranni(host, ['wait', '12', '--', '-1 or 0?'], 'Details')).code).toBe(0)
+    expect(host.writes[0]!.args).toEqual([{ title: '--json is broken', body: '' }])
+    expect(await comments(host)).toEqual([`${WAITING_MARKER}\n-1 or 0?\n\nDetails`])
+  })
+
   test('the help names the commands', async () => {
     const { out } = await ranni(fakeHost(), ['--help'])
     for (const name of ['show <id>', 'new <title>', 'note <id>', 'wait <id> <question>', 'resume <id>', 'close <id> [--not-planned]']) {
       expect(out).toContain(`ranni ${name}`)
     }
   })
+})
+
+const SILENT = 'Standard input is open but nothing came. Pipe the text in, or run it with </dev/null when there is none.'
+
+describe('standard input', () => {
+  test('fails when nothing comes, and releases the stream', async () => {
+    const stream = new PassThrough()
+    await expect(readInput(stream, 20)).rejects.toThrow(SILENT)
+    expect(stream.destroyed).toBe(true)
+  })
+
+  test('has no limit once a byte arrived', async () => {
+    const stream = new PassThrough()
+    const read = readInput(stream, 20)
+    const bytes = Buffer.from('é!')
+    stream.write(bytes.subarray(0, 1))
+    await Bun.sleep(60)
+    stream.end(bytes.subarray(1))
+    expect(await read).toBe('é!')
+  })
+
+  test('that ends with nothing is empty, and one with no limit waits', async () => {
+    const empty = new PassThrough()
+    const read = readInput(empty, 1000)
+    empty.end()
+    expect(await read).toBe('')
+    const slow = new PassThrough()
+    const patient = readInput(slow)
+    await Bun.sleep(30)
+    slow.end('late')
+    expect(await patient).toBe('late')
+  })
+
+  test.each([
+    [['new', 'T'], 10_000],
+    [['note', '12'], 10_000],
+    [['wait', '12', 'Q?'], 10_000],
+    [['resume', '12'], 10_000],
+    [['close', '12'], 10_000],
+    [['import'], undefined],
+  ])('%j waits %p ms for the first byte, before the host is called', async (args, wait) => {
+    const waits: unknown[] = []
+    let connected = false
+    const io = {
+      out: () => {}, err: () => {},
+      input: async (ms?: number) => {
+        waits.push(ms)
+        expect(connected).toBe(false)
+        return undefined
+      },
+    }
+    await main(args, '/proj', io, { run: fakeRunner({}), connect: async () => ((connected = true), open()) })
+    expect(waits).toEqual([wait])
+    expect(INPUT_WAIT_MS).toBe(10_000)
+  })
+
+  const spawn = (args: string[], waitMs: number) =>
+    Bun.spawn([process.execPath, join(import.meta.dir, 'stdin-stub.ts'), String(waitMs), ...args], {
+      stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
+    })
+
+  test('a process with an open, silent pipe fails and ends, without calling the host', async () => {
+    const p = spawn(['note', '12'], 100)
+    expect(await p.exited).toBe(1)
+    expect(await new Response(p.stderr).text()).toBe(`ranni: ${SILENT}\n`)
+    expect(await new Response(p.stdout).text()).toBe('')
+    p.stdin.end()
+  })
+
+  test('a process reads a slow writer to the end', async () => {
+    const p = spawn(['note', '12'], 2000)
+    p.stdin.write('first ')
+    p.stdin.flush()
+    await Bun.sleep(2300)
+    p.stdin.write('second')
+    p.stdin.end()
+    expect(await p.exited).toBe(0)
+    expect(await new Response(p.stdout).text()).toContain(JSON.stringify(`${NOTE_MARKER}\nfirst second`))
+  }, 10_000)
 })

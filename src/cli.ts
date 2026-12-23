@@ -4,6 +4,7 @@ import { connector, type Connect } from './host/resolve'
 import { runInit } from './init'
 import type { Io } from './init'
 import { renderImport, runImport } from './import'
+import { INPUT_WAIT_MS } from './input'
 import { closeItem, createItem, noteItem, resumeItem, showItem, waitItem } from './item'
 import { renderHuman, renderItem, renderJson } from './render'
 import { run, type Runner } from './runner'
@@ -32,9 +33,11 @@ Usage:
 function parseArgs(args: string[], usage: string, count: number, flags: string[] = []) {
   const words: string[] = []
   const given = new Set<string>()
+  let options = true
   for (const a of args) {
-    if (flags.includes(a)) given.add(a)
-    else if (a.startsWith('-')) throw new RanniError(`Unknown option ${a}.`)
+    if (options && a === '--') options = false
+    else if (options && flags.includes(a)) given.add(a)
+    else if (options && a.startsWith('-')) throw new RanniError(`Unknown option ${a}. Put -- before text that starts with a dash.`)
     else words.push(a)
   }
   if (words.length !== count) throw new RanniError(`Usage: ranni ${usage}`)
@@ -46,9 +49,11 @@ export async function main(
   cwd: string,
   io: Io,
   // Tests pass their own.
-  deps: { run: Runner; connect: Connect } = { run, connect: connector(run, process.env) },
+  deps: { run: Runner; connect: Connect; inputWaitMs?: number } = { run, connect: connector(run, process.env) },
 ): Promise<number> {
   const [cmd, ...rest] = argv
+  // Read before the host is called, so that a command that gets no input has done nothing.
+  const text = async () => io.input?.(deps.inputWaitMs ?? INPUT_WAIT_MS)
   try {
     switch (cmd) {
       case undefined:
@@ -97,26 +102,30 @@ export async function main(
       }
       case 'new': {
         const { words, given } = parseArgs(rest, 'new <title> [--json]', 1, ['--json'])
-        const issue = await createItem(await deps.connect(cwd), words[0]!, await io.input?.())
+        const body = await text()
+        const issue = await createItem(await deps.connect(cwd), words[0]!, body)
         io.out(given.has('--json') ? renderJson(issue) : `#${issue.number}  ${issue.url}\n`)
         return 0
       }
       case 'note': {
         const number = parseId(parseArgs(rest, 'note <id>', 1).words[0]!)
-        const { url } = await noteItem(await deps.connect(cwd), number, await io.input?.())
+        const note = await text()
+        const { url } = await noteItem(await deps.connect(cwd), number, note)
         io.out(`Noted on #${number}: ${url}\n`)
         return 0
       }
       case 'wait': {
         const [id, question] = parseArgs(rest, 'wait <id> <question>', 2).words
         const number = parseId(id!)
-        const { url } = await waitItem(await deps.connect(cwd), number, question!, await io.input?.())
+        const details = await text()
+        const { url } = await waitItem(await deps.connect(cwd), number, question!, details)
         io.out(`#${number} is waiting: ${url}\n`)
         return 0
       }
       case 'resume': {
         const number = parseId(parseArgs(rest, 'resume <id>', 1).words[0]!)
-        await resumeItem(await deps.connect(cwd), number, await io.input?.())
+        const note = await text()
+        await resumeItem(await deps.connect(cwd), number, note)
         io.out(`#${number} is not waiting.\n`)
         return 0
       }
@@ -124,8 +133,10 @@ export async function main(
         const { words, given } = parseArgs(rest, 'close <id> [--not-planned]', 1, ['--not-planned'])
         const number = parseId(words[0]!)
         const reason = given.has('--not-planned') ? 'not-planned' : 'completed'
-        const { alreadyClosed } = await closeItem(await deps.connect(cwd), number, reason, await io.input?.())
-        io.out(alreadyClosed ? `#${number} is already closed.\n` : `Closed #${number}.\n`)
+        const note = await text()
+        const { alreadyClosed, textDropped } = await closeItem(await deps.connect(cwd), number, reason, note)
+        const dropped = textDropped ? ' The text was not posted; ranni note works on a closed issue.' : ''
+        io.out(alreadyClosed ? `#${number} is already closed.${dropped}\n` : `Closed #${number}.\n`)
         return 0
       }
       case 'import': {

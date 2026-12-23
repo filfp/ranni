@@ -259,8 +259,8 @@ export function escapeReason(root: string, path: string): string | undefined {
 export interface Io {
   out: (s: string) => void
   err: (s: string) => void
-  /** Standard input as text; undefined when it is a terminal. */
-  input?: () => Promise<string | undefined>
+  /** Standard input as text; undefined when it is a terminal. See `readInput` for `firstByteMs`. */
+  input?: (firstByteMs?: number) => Promise<string | undefined>
 }
 
 export function runInit(cwd: string, io: Io, template = templateDir(), kindOption?: string): number {
