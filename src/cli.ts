@@ -4,7 +4,8 @@ import { connector, type Connect } from './host/resolve'
 import { runInit } from './init'
 import type { Io } from './init'
 import { renderImport, runImport } from './import'
-import { renderHuman, renderJson } from './render'
+import { closeItem, createItem, noteItem, resumeItem, showItem, waitItem } from './item'
+import { renderHuman, renderItem, renderJson } from './render'
 import { run, type Runner } from './runner'
 import { buildStatus, parseId } from './status'
 
@@ -15,11 +16,30 @@ Usage:
                                           ranni.md, and install the Ranni skill (default kind: ticket)
   ranni status [id...] [--json]           Board derived from the Git host's issues, Git and pull
                                           requests (an id is 123 or '#123')
+  ranni show <id> [--json]                An issue and its comments
+  ranni new <title> [--json]              Create an issue; its body from standard input
+  ranni note <id>                         Comment a note from standard input
+  ranni wait <id> <question>              Ask a question; its context from standard input
+  ranni resume <id>                       Stop waiting; comment standard input when given
+  ranni close <id> [--not-planned]        Close an issue; comment standard input when given
   adapter | ranni import [--dry-run] [--json] [--kind <kind>]
                                           Create work items from JSON Lines on standard input
                                           (origin, title, body, waiting); skip origins already present
   ranni --help | --version
 `
+
+/** Splits a command's arguments into its `count` words and the flags it takes. */
+function parseArgs(args: string[], usage: string, count: number, flags: string[] = []) {
+  const words: string[] = []
+  const given = new Set<string>()
+  for (const a of args) {
+    if (flags.includes(a)) given.add(a)
+    else if (a.startsWith('-')) throw new RanniError(`Unknown option ${a}.`)
+    else words.push(a)
+  }
+  if (words.length !== count) throw new RanniError(`Usage: ranni ${usage}`)
+  return { words, given }
+}
 
 export async function main(
   argv: string[],
@@ -66,6 +86,46 @@ export async function main(
         }
         const model = await buildStatus({ ...deps, now: new Date(), cwd }, ids)
         io.out(json ? renderJson(model) : renderHuman(model))
+        return 0
+      }
+      case 'show': {
+        const { words, given } = parseArgs(rest, 'show <id> [--json]', 1, ['--json'])
+        const number = parseId(words[0]!)
+        const item = await showItem(await deps.connect(cwd), number)
+        io.out(given.has('--json') ? renderJson(item) : renderItem(item))
+        return 0
+      }
+      case 'new': {
+        const { words, given } = parseArgs(rest, 'new <title> [--json]', 1, ['--json'])
+        const issue = await createItem(await deps.connect(cwd), words[0]!, await io.input?.())
+        io.out(given.has('--json') ? renderJson(issue) : `#${issue.number}  ${issue.url}\n`)
+        return 0
+      }
+      case 'note': {
+        const number = parseId(parseArgs(rest, 'note <id>', 1).words[0]!)
+        const { url } = await noteItem(await deps.connect(cwd), number, await io.input?.())
+        io.out(`Noted on #${number}: ${url}\n`)
+        return 0
+      }
+      case 'wait': {
+        const [id, question] = parseArgs(rest, 'wait <id> <question>', 2).words
+        const number = parseId(id!)
+        const { url } = await waitItem(await deps.connect(cwd), number, question!, await io.input?.())
+        io.out(`#${number} is waiting: ${url}\n`)
+        return 0
+      }
+      case 'resume': {
+        const number = parseId(parseArgs(rest, 'resume <id>', 1).words[0]!)
+        await resumeItem(await deps.connect(cwd), number, await io.input?.())
+        io.out(`#${number} is not waiting.\n`)
+        return 0
+      }
+      case 'close': {
+        const { words, given } = parseArgs(rest, 'close <id> [--not-planned]', 1, ['--not-planned'])
+        const number = parseId(words[0]!)
+        const reason = given.has('--not-planned') ? 'not-planned' : 'completed'
+        const { alreadyClosed } = await closeItem(await deps.connect(cwd), number, reason, await io.input?.())
+        io.out(alreadyClosed ? `#${number} is already closed.\n` : `Closed #${number}.\n`)
         return 0
       }
       case 'import': {

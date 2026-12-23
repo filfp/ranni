@@ -1,3 +1,4 @@
+import type { Item } from './item'
 import type { ItemStatus, StatusModel, UntrackedPullRequest } from './status'
 import { LABEL_ORDER, LABEL_TEXT } from './types'
 
@@ -27,7 +28,7 @@ const ESCAPED = new RegExp(`[${UNSAFE}]`, 'g')
  * The model as JSON. `JSON.stringify` escapes C0 only; the rest is escaped here, which leaves the parsed data
  * as it was.
  */
-export function renderJson(model: StatusModel): string {
+export function renderJson(model: object): string {
   const text = JSON.stringify(model, null, 2).replace(ESCAPED, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
   return `${text}\n`
 }
@@ -37,6 +38,7 @@ export function renderJson(model: StatusModel): string {
  * space; other control characters, and the ones that reorder text, are dropped.
  */
 const printable = (line: string) => line.replace(/[\t\r\n]+/g, ' ').replace(DROPPED, '')
+const printed = (lines: string[]) => lines.map(printable).join('\n') + '\n'
 
 const prName = (p: ItemStatus['pullRequests'][number]) => `PR ${p.repo ?? ''}#${p.number}`
 
@@ -110,5 +112,21 @@ export function renderHuman(m: StatusModel): string {
     }
   }
   out.push(...untrackedLines(m.untracked, m.defaultBranch))
-  return out.map(printable).join('\n') + '\n'
+  return printed(out)
+}
+
+/**
+ * One issue with its comments. Their text is indented under the line naming its author, so it cannot pass
+ * for another author's.
+ */
+export function renderItem(item: Item): string {
+  const by = (x: { author: string; trusted: boolean }) => `@${x.author}${x.trusted ? '' : ' (from outside)'}`
+  const block = (text: string) => (text ? ['', ...text.split(/\r\n|\r|\n/).map(line => `    ${line}`)] : [])
+  const labels = item.labels.length ? ` · labels: ${item.labels.join(', ')}` : ''
+  return printed([
+    `#${item.number}  ${item.title}`,
+    `${item.state} · ${by(item)} · ${item.url}${labels}`,
+    ...block(item.body),
+    ...item.comments.flatMap(c => ['', `${by(c)} · ${c.createdAt}`, ...block(c.body)]),
+  ])
 }

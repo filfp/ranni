@@ -83,7 +83,14 @@ export function parseId(s: string): number {
   return n
 }
 
-const slug = (r: RepoRef) => `${r.owner}/${r.name}`
+export const slug = (r: RepoRef) => `${r.owner}/${r.name}`
+
+/** What Ranni reads of the repository before it works with its issues. */
+export async function readIssueRepository(host: HostService): Promise<{ defaultBranch: string }> {
+  const { defaultBranch, issuesEnabled } = await host.readRepository()
+  if (!issuesEnabled) throw new RanniError(`Issues are turned off in ${slug(host.repo)}.`)
+  return { defaultBranch }
+}
 
 /** What one repository, the root or a submodule, says about the root's open issues. */
 interface Source {
@@ -222,8 +229,7 @@ export async function buildStatus(deps: Deps, ids: number[]): Promise<StatusMode
 
   const host = await deps.connect(cwd)
   const home = host.repo
-  const { defaultBranch, issuesEnabled } = await host.readRepository()
-  if (!issuesEnabled) throw new RanniError(`Issues are turned off in ${slug(home)}.`)
+  const { defaultBranch } = await readIssueRepository(host)
 
   const open = new Map((await host.listOpenIssues()).map(i => [i.number, i]))
   for (const n of ids) {

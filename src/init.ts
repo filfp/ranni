@@ -259,7 +259,7 @@ export function escapeReason(root: string, path: string): string | undefined {
 export interface Io {
   out: (s: string) => void
   err: (s: string) => void
-  /** Standard input as text; undefined when it is a terminal. Only `ranni import` reads it. */
+  /** Standard input as text; undefined when it is a terminal. */
   input?: () => Promise<string | undefined>
 }
 
