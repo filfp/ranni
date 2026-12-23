@@ -1,4 +1,2 @@
 { "data": { "repository": { "ref": {
-  "c0": { "status": "BEHIND" }, "c1": { "status": "IDENTICAL" }, "c2": { "status": "AHEAD" },
-  "c3": { "status": "DIVERGED" }, "c4": null } } },
-  "errors": [{ "type": "NOT_FOUND", "path": ["repository", "ref", "c4"], "message": "Could not resolve to a Commit." }] }
+  "c0": { "status": "BEHIND" }, "c1": { "status": "IDENTICAL" }, "c2": { "status": "AHEAD" }, "c3": { "status": "DIVERGED" } } } } }

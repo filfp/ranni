@@ -60,6 +60,14 @@ export const pullRequestQuery = (stacks: boolean) =>
     ${REPOSITORY} { pullRequest(number: $number) { ${PULL_FIELDS} ${openFields(stacks)} labels(first: 100) { nodes { name } } } }
   }`
 
+/** What `$s0` to `$s<count - 1>` name, under the aliases `o0` and so on; null for one the host does not have. */
+export function objectsQuery(count: number): string {
+  const each = Array.from({ length: count }, (_, i) => i)
+  return `query Objects($owner: String!, $name: String!, ${each.map(i => `$s${i}: GitObjectID!`).join(', ')}) {
+    ${REPOSITORY} { ${each.map(i => `o${i}: object(oid: $s${i}) { __typename }`).join(' ')} }
+  }`
+}
+
 /** How `$s0` to `$s<count - 1>` stand to the branch `$ref`, under the aliases `c0` and so on. */
 export function compareQuery(count: number): string {
   const each = Array.from({ length: count }, (_, i) => i)

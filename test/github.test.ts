@@ -4,10 +4,12 @@ import { providerFor } from '../src/host/resolve'
 import { HostError } from '../src/host/types'
 import { fail, fakeRunner, ok } from './fakes'
 import comments from './fixtures/github/comments.json'
+import compareUnknownCommit from './fixtures/github/compare-unknown-commit.json'
 import compare from './fixtures/github/compare.json'
 import issuesByNumber from './fixtures/github/issues-by-number.json'
 import issues from './fixtures/github/issues.json'
 import noStack from './fixtures/github/no-stack.json'
+import objects from './fixtures/github/objects.json'
 import pullsDone from './fixtures/github/pulls-done.json'
 import pullsOpen from './fixtures/github/pulls-open.json'
 import repository from './fixtures/github/repository.json'
@@ -294,32 +296,78 @@ describe('pull requests', () => {
 })
 
 describe('onBranch', () => {
-  const shas = ['s0', 's1', 's2', 's3', 's4']
+  const sha = (n: number) => n.toString(16).padStart(40, '0')
+  const shas = [0, 1, 2, 3, 4, 5].map(sha)
+  const exists = ({ variables }: Sent) => ({
+    data: {
+      repository: Object.fromEntries(
+        Object.keys(variables).filter(k => /^s\d+$/.test(k)).map(k => [`o${k.slice(1)}`, { __typename: 'Commit' }]),
+      ),
+    },
+  })
+  const level = ({ variables }: Sent) => ({
+    data: {
+      repository: {
+        ref: Object.fromEntries(
+          Object.keys(variables).filter(k => /^s\d+$/.test(k)).map(k => [`c${k.slice(1)}`, { status: 'IDENTICAL' }]),
+        ),
+      },
+    },
+  })
+  const asked = (sent: Sent[], operation: string) =>
+    sent.filter(s => s.operation === operation).map(s => Object.keys(s.variables).filter(k => /^s\d+$/.test(k)).length)
 
-  test('BEHIND and IDENTICAL are on the branch, and an unknown commit is left out', async () => {
-    const { host, sent } = hostWith({ Compare: compare })
-    expect([...(await host.onBranch(shas, 'main'))]).toEqual([['s0', true], ['s1', true], ['s2', false], ['s3', false]])
-    expect(sent[0]!.variables).toEqual({ owner: 'o', name: 'r', ref: 'refs/heads/main', s0: 's0', s1: 's1', s2: 's2', s3: 's3', s4: 's4' })
+  test('compares only the commits GitHub knows; BEHIND and IDENTICAL are on the branch', async () => {
+    const { host, sent } = hostWith({ Objects: objects, Compare: compare })
+    expect([...(await host.onBranch(shas, 'main'))]).toEqual(
+      [[sha(0), true], [sha(1), true], [sha(2), false], [sha(3), false]],
+    )
+    expect(sent.map(s => s.operation)).toEqual(['Objects', 'Compare'])
+    expect(sent[0]!.query).toContain('o0: object(oid: $s0) { __typename }')
+    expect(sent[1]!.variables).toEqual(
+      { owner: 'o', name: 'r', ref: 'refs/heads/main', s0: sha(0), s1: sha(1), s2: sha(2), s3: sha(3) },
+    )
   })
 
-  test('asks for 50 commits a query, and nothing for none', async () => {
-    const { host, sent } = hostWith({ Compare: { data: { repository: { ref: {} } } } })
-    await host.onBranch([], 'main')
+  test('a value that is not a full sha is left out without being sent', async () => {
+    const bad = ['', 'abc123', 'g'.repeat(40), 'a'.repeat(41), 'a'.repeat(63), `${sha(1)}\n`, 'main']
+    const long = 'A'.repeat(64)
+    const { host, sent } = hostWith({ Objects: exists, Compare: level })
+    expect([...(await host.onBranch(bad, 'main'))]).toEqual([])
     expect(sent).toHaveLength(0)
-    await host.onBranch(Array.from({ length: 51 }, (_, i) => `s${i}`), 'main')
-    expect(sent.map(s => Object.keys(s.variables).length - 3)).toEqual([50, 1])
+    expect([...(await host.onBranch([...bad, long], 'main')).keys()]).toEqual([long])
+    expect(Object.values(sent[0]!.variables)).toEqual(['o', 'r', long])
+  })
+
+  test('no comparison when GitHub knows none of the commits', async () => {
+    const { host, sent } = hostWith({ Objects: { data: { repository: { o0: null } } } })
+    expect((await host.onBranch([sha(0)], 'main')).size).toBe(0)
+    expect(sent.map(s => s.operation)).toEqual(['Objects'])
+  })
+
+  test('looks up 100 commits a query and compares 50', async () => {
+    const { host, sent } = hostWith({ Objects: exists, Compare: level })
+    expect((await host.onBranch(Array.from({ length: 101 }, (_, i) => sha(i)), 'main')).size).toBe(101)
+    expect(asked(sent, 'Objects')).toEqual([100, 1])
+    expect(asked(sent, 'Compare')).toEqual([50, 50, 1])
   })
 
   test('a missing branch is an error', async () => {
-    const { host } = hostWith({ Compare: { data: { repository: { ref: null } } } })
-    await expect(host.onBranch(['s0'], 'gone')).rejects.toMatchObject({ kind: 'not-found' })
+    const { host } = hostWith({ Objects: exists, Compare: { data: { repository: { ref: null } } } })
+    await expect(host.onBranch([sha(0)], 'gone')).rejects.toMatchObject({ kind: 'not-found' })
   })
 
-  test('a rate limit is not taken for an unknown commit', async () => {
+  test('a failed comparison is an error, never "not on the branch"', async () => {
+    const { host } = hostWith({ Objects: exists, Compare: compareUnknownCommit })
+    await expect(host.onBranch([sha(0)], 'main')).rejects.toMatchObject({ kind: 'other' })
+  })
+
+  test('a failed comparison with partial data is an error too', async () => {
     const { host } = hostWith({
-      Compare: { data: { repository: { ref: { c0: null } } }, errors: [{ type: 'RATE_LIMITED', path: ['repository', 'ref', 'c0'], message: 'slow down' }] },
+      Objects: exists,
+      Compare: { data: { repository: { ref: { c0: null } } }, errors: [{ type: 'NOT_FOUND', path: ['repository', 'ref', 'c0'], message: 'No.' }] },
     })
-    await expect(host.onBranch(['s0'], 'main')).rejects.toMatchObject({ kind: 'rate-limit' })
+    await expect(host.onBranch([sha(0)], 'main')).rejects.toBeInstanceOf(HostError)
   })
 })
 

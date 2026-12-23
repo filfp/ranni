@@ -7,6 +7,7 @@ import {
   DONE_PULL_REQUESTS_QUERY,
   ISSUES_QUERY,
   issuesByNumberQuery,
+  objectsQuery,
   openPullRequestsQuery,
   pullRequestQuery,
   REPOSITORY_QUERY,
@@ -23,6 +24,10 @@ const Client = Octokit.plugin(paginateGraphQL)
 
 /** How many aliased lookups one query carries. */
 const BATCH = 50
+/** Looking an object up is cheaper than comparing it. */
+const OBJECT_BATCH = 100
+/** A full commit sha; GitHub refuses a whole query over a value that is not an object id. */
+const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
 
 interface GraphqlError { type?: string; message?: string; path?: (string | number)[] }
 /** What Octokit throws: an HTTP failure has a `status`, a GraphQL one has `errors` and maybe partial `data`. */
@@ -84,17 +89,12 @@ export function toHostError(e: unknown): HostError {
   return hostError(status === 404 ? 'not-found' : 'other', failure.message)
 }
 
-/**
- * The data that came with errors, when each error is about one aliased lookup under `path` that
- * `allows` accepts; any other failure is thrown.
- */
-function partialData<T>(e: unknown, path: string[], allows: (type: string | undefined) => boolean): T {
+/** The data of a query whose only errors are aliased lookups that found nothing; any other failure is thrown. */
+function foundData<T>(e: unknown): T {
   const errors = graphqlErrors(e)
-  const aboutLookups = errors.every(
-    x => allows(x.type) && x.path?.length === path.length + 1 && path.every((part, i) => x.path![i] === part),
-  )
+  const onlyMissing = errors.every(x => x.type === 'NOT_FOUND' && x.path?.length === 2 && x.path[0] === 'repository')
   const { data } = e as OctokitFailure
-  if (!errors.length || !aboutLookups || !data) throw e
+  if (!errors.length || !onlyMissing || !data) throw e
   return data as T
 }
 
@@ -109,8 +109,8 @@ async function withStacks<T>(read: (stacks: boolean) => Promise<T>): Promise<T> 
   }
 }
 
-const batches = <T>(list: T[]): T[][] =>
-  Array.from({ length: Math.ceil(list.length / BATCH) }, (_, i) => list.slice(i * BATCH, (i + 1) * BATCH))
+const batches = <T>(list: T[], size = BATCH): T[][] =>
+  Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size))
 
 const notYet = async (): Promise<never> => {
   throw new HostError('other', 'not written yet')
@@ -177,7 +177,7 @@ export function createGitHub(repo: RepoRef, token: string, fetch?: typeof global
           const variables = { ...at, ...Object.fromEntries(batch.map((n, i) => [`n${i}`, n])) }
           const data = await octokit
             .graphql<Data>(issuesByNumberQuery(batch.length), variables)
-            .catch(e => partialData<Data>(e, ['repository'], type => type === 'NOT_FOUND'))
+            .catch(e => foundData<Data>(e))
           for (const node of Object.values(data.repository)) if (node) found.set(node.number, toIssue(node))
         }
         return found
@@ -208,21 +208,26 @@ export function createGitHub(repo: RepoRef, token: string, fetch?: typeof global
 
     onBranch: (shas, branch) =>
       read(async () => {
-        type Data = { repository: { ref: Record<string, { status: string } | null> | null } }
+        // One unknown commit fails a whole comparison query with no data, so ask which exist first.
+        type Objects = { repository: Record<string, { __typename: string } | null> }
+        const commits: string[] = []
+        for (const batch of batches(shas.filter(s => SHA.test(s)), OBJECT_BATCH)) {
+          const variables = { ...at, ...Object.fromEntries(batch.map((s, i) => [`s${i}`, s])) }
+          const { repository } = await octokit.graphql<Objects>(objectsQuery(batch.length), variables)
+          commits.push(...batch.filter((_, i) => repository[`o${i}`]?.__typename === 'Commit'))
+        }
+
+        type Compared = { repository: { ref: Record<string, { status: string } | null> | null } }
         const on = new Map<string, boolean>()
-        for (const batch of batches(shas)) {
+        for (const batch of batches(commits)) {
           const variables = { ...at, ref: `refs/heads/${branch}`, ...Object.fromEntries(batch.map((s, i) => [`s${i}`, s])) }
-          const data = await octokit
-            .graphql<Data>(compareQuery(batch.length), variables)
-            // An unknown commit fails its own lookup only.
-            .catch(e => partialData<Data>(e, ['repository', 'ref'], type => !GRAPHQL_KINDS[type ?? ''] || type === 'NOT_FOUND'))
-          const { ref } = data.repository
-          if (!ref) throw new HostError('not-found', `There is no branch ${branch} on GitHub.`)
-          batch.forEach((sha, i) => {
-            const status = ref[`c${i}`]?.status
+          const { repository } = await octokit.graphql<Compared>(compareQuery(batch.length), variables)
+          if (!repository.ref) throw new HostError('not-found', `There is no branch ${branch} on GitHub.`)
+          for (const [i, sha] of batch.entries()) {
+            const status = repository.ref[`c${i}`]?.status
             // The commit is the head of the comparison: behind or level means the branch holds it.
             if (status) on.set(sha, status === 'BEHIND' || status === 'IDENTICAL')
-          })
+          }
         }
         return on
       }),
