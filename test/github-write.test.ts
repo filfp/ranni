@@ -169,9 +169,18 @@ describe('GitHub writes', () => {
     const answer = { body: 'Hi', html_url: `${BASE}/issues/7#issuecomment-1`, created_at: '2026-01-02T00:00:00Z', user: { login: 'dev' } }
     const { host, sent } = hostAnswering(() => json(answer, 201))
     expect(await host.addComment(7, 'Hi')).toEqual({
-      body: 'Hi', author: 'dev', trusted: true, createdAt: answer.created_at, url: answer.html_url,
+      body: 'Hi', author: 'dev', authorIsBot: false, trusted: true, createdAt: answer.created_at, url: answer.html_url,
     })
     expect(sent).toEqual([{ method: 'POST', path: '/repos/o/r/issues/7/comments', body: { body: 'Hi' } }])
+  })
+
+  test.each([
+    { login: 'github-actions', type: 'Bot' },
+    { login: 'helper[bot]', type: 'User' },
+  ])("a comment written as $login is a bot's", async user => {
+    const answer = { body: 'Hi', html_url: 'u', created_at: '2026-01-02T00:00:00Z', user }
+    const { host } = hostAnswering(() => json(answer, 201))
+    expect(await host.addComment(7, 'Hi')).toMatchObject({ authorIsBot: true })
   })
 
   const LABEL = { name: 'waiting', color: 'ededed', description: 'A question' }

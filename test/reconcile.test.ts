@@ -7,6 +7,7 @@ import { tiesTo } from '../src/evidence'
 import { HostError, type HostComment, type HostIssue, type HostPullRequest, type HostService } from '../src/host/types'
 import type { Landing } from '../src/landing'
 import { NOTE_MARKER, WAITING_MARKER } from '../src/markers'
+import { waitItem } from '../src/item'
 import { answerTo, judge, runReconcile, type Verdict, type WarningCode } from '../src/reconcile'
 import { fakeHost } from './fake-host'
 import { fail, fakeRunner, ok } from './fakes'
@@ -94,6 +95,12 @@ describe('judge', () => {
     expect(verdict([refs(9)], [landed(9)])).toEqual(warning('no-keyword', [9]))
   })
 
+  test('edited-after-merge: an edit at the merge time, or at an unknown time, counts', () => {
+    expect(verdict([closes(9, { bodyEditedAt: day(3) })], [landed(9)])).toEqual(warning('edited-after-merge', [9]))
+    expect(verdict([closes(9, { bodyEditedAt: 'unknown' })], [landed(9)])).toEqual(warning('edited-after-merge', [9]))
+    expect(verdict([closes(9, { bodyEditedAt: day(2), mergedAt: undefined })], [landed(9)])).toEqual(warning('edited-after-merge', [9]))
+  })
+
   test('edited-after-merge; edited before the merge, it closes', () => {
     expect(verdict([closes(9, { bodyEditedAt: day(4) })], [landed(9)])).toEqual(warning('edited-after-merge', [9]))
     expect(verdict([closes(9, { bodyEditedAt: day(2) })], [landed(9)])).toMatchObject({ action: 'close' })
@@ -118,7 +125,7 @@ describe('judge', () => {
 
 describe('answerTo', () => {
   const comment = (body: string, at: number, extra: Partial<HostComment> = {}): HostComment => ({
-    body, createdAt: day(at), author: 'dev', trusted: true, url: '', ...extra,
+    body, createdAt: day(at), author: 'dev', authorIsBot: false, trusted: true, url: '', ...extra,
   })
   const question = comment(`${WAITING_MARKER}\nWhich?`, 3)
 
@@ -132,6 +139,8 @@ describe('answerTo', () => {
     ['one before the question', comment('The first.', 2)],
     ['one with a Ranni marker', comment(`${NOTE_MARKER}\nThe first.`, 4)],
     ['an empty one', comment(' \n ', 4)],
+    ["a bot's", comment('This issue is stale.', 4, { authorIsBot: true })],
+    ["a stranger's newer question and a reply after it", comment(`${WAITING_MARKER}\nSure?`, 4, { trusted: false })],
   ])('%s does not', (_, reply) => {
     expect(answerTo([reply, question])).toBeUndefined()
   })
@@ -139,6 +148,16 @@ describe('answerTo', () => {
   test('with no marked question there is no answer', () => {
     expect(answerTo([comment('The first.', 4)])).toBeUndefined()
     expect(answerTo([comment(`${WAITING_MARKER}\nWhich?`, 3, { trusted: false }), comment('The first.', 4)])).toBeUndefined()
+  })
+
+  test('a reply after a newer question by a stranger is no answer', () => {
+    const theirs = comment(`${WAITING_MARKER}\nSure?`, 4, { trusted: false })
+    expect(answerTo([question, theirs, comment('Yes.', 5)])).toBeUndefined()
+    expect(answerTo([{ ...theirs, createdAt: day(2) }, question, comment('Yes.', 5)])).toBeDefined()
+  })
+
+  test("a bot may ask the question", () => {
+    expect(answerTo([{ ...question, authorIsBot: true }, comment('The first.', 4)])).toBeDefined()
   })
 
   test('the newest question counts', () => {
@@ -308,6 +327,161 @@ describe('runReconcile', () => {
   })
 })
 
+describe('what happens during a run is not overwritten', () => {
+  type Fake = ReturnType<typeof fakeHost>
+  const asked = { body: `${WAITING_MARKER}\nWhich?`, createdAt: day(2) }
+  const answered = [asked, { body: 'The first.', createdAt: day(3) }]
+  const two = (second: object = {}, comments: Partial<HostComment>[] = []) =>
+    fakeHost({
+      issues: [issue(1), issue(2, second)],
+      comments: { 2: comments },
+      pullRequests: [merged(9, { body: 'Closes #1\nCloses #2' })],
+    })
+  /** Runs `during` right after the run closed #1. */
+  const meanwhile = (host: Fake, during: () => Promise<unknown>): HostService => ({
+    ...host,
+    closeIssue: async (n, reason) => {
+      await host.closeIssue(n, reason)
+      if (n === 1) await during()
+    },
+  })
+  const writesOn2 = (host: Fake) => host.writes.filter(w => w.args[0] === 2).map(w => w.method)
+
+  test('a question asked during the run keeps the issue open', async () => {
+    const host = two()
+    const m = await reconcile(meanwhile(host, () => waitItem(host, 2, 'Which?', 'Two options.')))
+    expect(writesOn2(host)).toEqual(['addComment', 'addLabel'])
+    expect(m.closed.map(c => c.id)).toEqual(['#1'])
+    expect(m.warnings).toMatchObject([{ id: '#2', code: 'waiting' }])
+  })
+
+  test('a second question on an answered issue keeps its label', async () => {
+    const host = two({ labels: ['waiting'] }, answered)
+    const m = await reconcile(meanwhile(host, () => host.addComment(2, `${WAITING_MARKER}\nSure?`)))
+    expect(writesOn2(host)).toEqual(['addComment'])
+    expect(m).toMatchObject({ answered: [], failed: [] })
+    expect(m.warnings).toMatchObject([{ id: '#2', code: 'waiting' }])
+  })
+
+  test.each([
+    ['', {}, []],
+    ['answered ', { labels: ['waiting'] }, answered],
+  ])('an %sissue a person closed during the run is left as it is', async (_, second, comments) => {
+    const host = two(second, comments)
+    const m = await reconcile(meanwhile(host, () => host.closeIssue(2, 'not-planned')))
+    expect(host.writes.filter(w => w.args[0] === 2)).toEqual([{ method: 'closeIssue', args: [2, 'not-planned'] }])
+    expect(m).toMatchObject({ answered: [], warnings: [], failed: [] })
+    expect(m.closed.map(c => c.id)).toEqual(['#1'])
+    expect(m.notes).toEqual(['#2 was closed or removed during the run, so it was left as it is.'])
+  })
+
+  test('a reopening during the run is judged', async () => {
+    const host = two()
+    let reopened = false
+    const wrapped: HostService = {
+      ...meanwhile(host, async () => (reopened = true)),
+      getIssues: async numbers => {
+        const found = await host.getIssues(numbers)
+        if (reopened) found.get(2)!.reopenedAt = day(4)
+        return found
+      },
+    }
+    const m = await reconcile(wrapped)
+    expect(writesOn2(host)).toEqual([])
+    expect(m.warnings).toMatchObject([{ id: '#2', code: 'reopened' }])
+  })
+
+  test.each([
+    ['', {}, []],
+    ['answered ', { labels: ['waiting'] }, answered],
+  ])('an overlapping run does nothing twice, with an %sissue', async (_, second, comments) => {
+    const host = two(second, comments)
+    let started = false
+    const slow: HostService = {
+      ...host,
+      // The other run happens whole, after this one read everything and before it writes.
+      getIssues: async numbers => {
+        if (!started) {
+          started = true
+          await reconcile(host)
+        }
+        return host.getIssues(numbers)
+      },
+    }
+    const m = await reconcile(slow)
+    expect(methods(host).filter(x => x === 'closeIssue')).toHaveLength(2)
+    expect(methods(host).filter(x => x === 'addComment')).toHaveLength(2)
+    expect(methods(host).filter(x => x === 'removeLabel').length).toBeLessThanOrEqual(1)
+    expect(m).toMatchObject({ answered: [], closed: [], failed: [] })
+  })
+
+  test('a label still there after its removal keeps the issue waiting', async () => {
+    const host = two({ labels: ['waiting'] }, answered)
+    const m = await reconcile({ ...host, removeLabel: async () => {} })
+    expect(writesOn2(host)).toEqual([])
+    expect(m.closed.map(c => c.id)).toEqual(['#1'])
+    expect(m.warnings).toMatchObject([{ id: '#2', code: 'waiting' }])
+  })
+})
+
+describe('a read that fails', () => {
+  const host = (failOn: (method: string, nth: number) => HostError | undefined) =>
+    fakeHost({
+      issues: [issue(1, { labels: ['waiting'] }), issue(2, { labels: ['waiting'] }), issue(3), issue(4, { state: 'closed' })],
+      pullRequests: [merged(9, { body: 'Closes #3' }), pr(10, { body: 'Closes #4' })],
+      comments: { 1: [{ body: 'x' }] },
+      failOn,
+    })
+  const broke = (method: string, nth: number, kind: 'other' | 'rate-limit' = 'other') =>
+    (m: string, n: number) => (m === method && n === nth ? new HostError(kind, 'Broke.') : undefined)
+
+  test('of comments fails that issue, and the run goes on', async () => {
+    const h = host(broke('listComments', 1))
+    const m = await reconcile(h)
+    expect(m.failed).toEqual([{ id: '#1', reason: 'Broke.' }])
+    expect(m.closed.map(c => c.id)).toEqual(['#3'])
+    expect(m.warnings).toMatchObject([{ id: '#4' }])
+  })
+
+  test('at the rate limit stops the run and reports what is known', async () => {
+    const h = host(broke('listComments', 1, 'rate-limit'))
+    const m = await reconcile(h)
+    expect(h.writes).toEqual([])
+    expect(m.failed).toEqual([
+      { id: '#1', reason: 'Broke.' },
+      { id: '#2', reason: 'Not tried: the run stopped. Broke.' },
+      { id: '#3', reason: 'Not tried: the run stopped. Broke.' },
+    ])
+    expect(m.notes).toEqual(['Closed issues named by open pull requests were not checked. Not tried: the run stopped. Broke.'])
+  })
+
+  test('of the closed issues is a note', async () => {
+    const h = host(broke('getIssues', 1))
+    const m = await reconcile(h)
+    expect(m.notes).toEqual(['Closed issues named by open pull requests were not checked. Broke.'])
+    expect(m.closed.map(c => c.id)).toEqual(['#3'])
+    expect(m.failed).toEqual([])
+  })
+
+  test.each(['other', 'rate-limit'] as const)('again before a close (%s) fails that issue, which stays open', async kind => {
+    const h = host(broke('getIssues', 2, kind))
+    const m = await reconcile(h)
+    expect(h.writes).toEqual([])
+    expect(m.failed).toEqual([{ id: '#3', reason: 'Broke.' }])
+  })
+
+  test('again before a label is removed fails that issue, which keeps it', async () => {
+    const h = fakeHost({
+      issues: [issue(1, { labels: ['waiting'] })],
+      comments: { 1: [{ body: `${WAITING_MARKER}\nWhich?`, createdAt: day(2) }, { body: 'This.', createdAt: day(3) }] },
+      failOn: broke('listComments', 2),
+    })
+    const m = await reconcile(h)
+    expect(h.writes).toEqual([])
+    expect(m).toMatchObject({ answered: [], failed: [{ id: '#1', reason: 'Broke.' }] })
+  })
+})
+
 describe('submodules', () => {
   const dirs: string[] = []
   afterAll(() => dirs.forEach(d => rmSync(d, { recursive: true, force: true })))
@@ -370,6 +544,22 @@ describe('submodules', () => {
     const m = await runReconcile(s.deps, { dryRun: false })
     expect(m.notes).toEqual(['Submodules could not be listed, so their open pull requests are missing: git could not read .gitmodules (bad config).'])
     expect(m.closed).toHaveLength(1)
+  })
+
+  test('notes come in path order, whatever answers first', async () => {
+    const s = setup({ config: ok('submodule.b.path\napps/b\0submodule.a.path\napps/a\0') })
+    for (const p of ['apps/a', 'apps/b']) mkdirSync(join(s.top, p), { recursive: true })
+    const run = fakeRunner({
+      'git config': ok('submodule.b.path\napps/b\0submodule.a.path\napps/a\0'),
+      'git rev-parse --show-toplevel': (_a, cwd) => ok(`${cwd}\n`),
+    })
+    const connect = async (cwd: string) => {
+      if (cwd === s.top) return s.root
+      if (cwd.endsWith('a')) await Bun.sleep(5)
+      throw new HostError('auth', 'No access.')
+    }
+    const m = await runReconcile({ run, now: NOW, cwd: s.top, connect }, { dryRun: true })
+    expect(m.notes.map(n => n.split(':')[0])).toEqual(['Submodule apps/a', 'Submodule apps/b'])
   })
 
   test('a submodule that is the root repository is skipped', async () => {

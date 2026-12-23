@@ -132,8 +132,15 @@ export function toIssue(node: IssueNode): HostIssue {
   }
 }
 
+/** An app answers under its own type over GraphQL, and under a `[bot]` login in some other answers. */
+export const isBot = (type: string | undefined, login: string) => type === 'Bot' || login.endsWith('[bot]')
+
 export function toComment(node: CommentNode): HostComment {
-  return { body: node.body, author: node.author?.login ?? '', trusted: trusted(node), createdAt: node.createdAt, url: node.url }
+  const author = node.author?.login ?? ''
+  return {
+    body: node.body, author, authorIsBot: isBot(node.author?.__typename, author), trusted: trusted(node),
+    createdAt: node.createdAt, url: node.url,
+  }
 }
 
 function failingChecks(node: PullRequestNode): number {
@@ -160,7 +167,7 @@ export function toPullRequest(node: PullRequestNode): HostPullRequest {
     base: node.baseRefName,
     sameRepo: !node.isCrossRepository,
     author,
-    authorIsBot: node.author?.__typename === 'Bot' || author.endsWith('[bot]'),
+    authorIsBot: isBot(node.author?.__typename, author),
     updatedAt: node.updatedAt,
     ...(node.lastEditedAt ? { bodyEditedAt: node.lastEditedAt } : {}),
     ...(node.mergedAt ? { mergedAt: node.mergedAt } : {}),

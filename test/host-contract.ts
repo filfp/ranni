@@ -58,7 +58,10 @@ export function hostContract(name: string, make: () => Promise<HostService>): vo
       const { number } = await create(host)
       await host.addComment(number, 'first')
       await host.addComment(number, 'second')
-      expect((await host.listComments(number)).map(c => c.body)).toEqual(['first', 'second'])
+      const comments = await host.listComments(number)
+      expect(comments.map(c => c.body)).toEqual(['first', 'second'])
+      // The current user is a person.
+      expect(comments.map(c => c.authorIsBot)).toEqual([false, false])
     })
 
     test('updateBody changes only the body', async () => {

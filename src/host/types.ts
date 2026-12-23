@@ -12,7 +12,7 @@ export interface HostIssue {
   createdAt: string; updatedAt: string
   reopenedAt?: string
 }
-export interface HostComment { body: string; author: string; trusted: boolean; createdAt: string; url: string }
+export interface HostComment { body: string; author: string; authorIsBot: boolean; trusted: boolean; createdAt: string; url: string }
 
 export interface HostPullRequest {
   number: number; title: string; body: string; url: string

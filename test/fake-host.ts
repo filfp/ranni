@@ -53,7 +53,7 @@ export function fakeHost(seed: {
     }
   }
   const newComment = (issue: number, c: Partial<HostComment>, index: number): HostComment => ({
-    body: '', author: 'dev', trusted: true, createdAt: now(), url: `${base}/issues/${issue}#comment-${index + 1}`, ...c,
+    body: '', author: 'dev', authorIsBot: false, trusted: true, createdAt: now(), url: `${base}/issues/${issue}#comment-${index + 1}`, ...c,
   })
 
   const issues = new Map((given.issues ?? []).map(newIssue).map(i => [i.number, i]))

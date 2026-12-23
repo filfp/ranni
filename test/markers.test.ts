@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { NOTE_MARKER, RECONCILE_MARKER, WAITING_MARKER, originMarker, questionOf, readMarkers, sameOrigin } from '../src/markers'
 
-const c = (body: string, day: number, trusted = true) => ({ body, trusted, author: 'a', url: '', createdAt: `2026-01-0${day}T00:00:00Z` })
+const c = (body: string, day: number, trusted = true) => ({ body, trusted, author: 'a', authorIsBot: false, url: '', createdAt: `2026-01-0${day}T00:00:00Z` })
 
 test('markers count only at the top', () => {
   const body = `${originMarker('https://a/1')}\n${originMarker('https://a/2')}\n\nText\n${originMarker('https://evil/1')}`

@@ -16,7 +16,7 @@ import { MAX_NUMBER, readIssueRepository, slug, waitingLabel, type Deps } from '
 const PR_LIMIT = 2000
 /** The author of a pull request chooses how many issues it names, and each costs a read. */
 const MAX_NAMED = 50
-/** After one of these, the next write would fail too. */
+/** After one of these, the next call would fail too. */
 const STOPPING: HostError['kind'][] = ['rate-limit', 'auth', 'network']
 
 export type WarningCode = 'reopened' | 'open-pr' | 'partial' | 'no-keyword' | 'edited-after-merge' | 'doubt'
@@ -42,13 +42,18 @@ export interface ReconcileModel {
   notes: string[]
 }
 
-/** The first trusted, unmarked comment after the newest question. Pure. */
+/** The first trusted, unmarked comment by a person after the newest question. Pure. */
 export function answerTo(comments: HostComment[]): HostComment | undefined {
-  const trusted = comments.filter(c => c.trusted).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
-  const question = trusted.findLast(c => readMarkers(c.body).waiting)
-  if (!question) return undefined
-  const asked = Date.parse(question.createdAt)
-  return trusted.find(c => Date.parse(c.createdAt) > asked && c.body.trim() !== '' && !readMarkers(c.body).byRanni)
+  const at = (c: HostComment) => Date.parse(c.createdAt)
+  const ordered = [...comments].sort((a, b) => at(a) - at(b))
+  const questions = ordered.filter(c => readMarkers(c.body).waiting)
+  const question = questions.findLast(c => c.trusted)
+  // A newer question by someone untrusted leaves no answer either: that can only delay, never clear wrongly.
+  if (!question || questions.some(c => at(c) > at(question))) return undefined
+  // A bot's comment is a notice, also when it is the current user's: a workflow's token makes it that.
+  return ordered.find(
+    c => c.trusted && !c.authorIsBot && at(c) > at(question) && c.body.trim() !== '' && !readMarkers(c.body).byRanni,
+  )
 }
 
 const ascending = (numbers: number[]) => numbers.sort((a, b) => a - b)
@@ -79,7 +84,8 @@ export function judge(
     const done = merged.map(t => t.pr).filter(landed)
     return done.length ? warn('no-keyword', done) : { action: 'none' }
   }
-  const edited = completing.filter(p => p.bodyEditedAt && Date.parse(p.bodyEditedAt) > Date.parse(p.mergedAt ?? ''))
+  // An edit at the merge time, or at a time that cannot be compared, counts.
+  const edited = completing.filter(p => p.bodyEditedAt !== undefined && !(Date.parse(p.bodyEditedAt) < Date.parse(p.mergedAt ?? '')))
   if (edited.length) return warn('edited-after-merge', edited)
   const doubtful = completing.filter(p => landings.get(p.number)?.state === 'doubt')
   if (doubtful.length) return warn('doubt', doubtful)
@@ -139,10 +145,7 @@ const proof = (provedBy: Proof[], target: string) =>
 async function readOpenElsewhere(deps: Deps, home: RepoRef): Promise<{ open: Map<number, string[]>; notes: string[] }> {
   const top = (await repoToplevel(deps.run, deps.cwd)) ?? deps.cwd
   const { present, missing, reason } = await readSubmodules(deps.run, top)
-  const notes = [
-    ...(reason ? [`Submodules could not be listed, so their open pull requests are missing: ${reason}.`] : []),
-    ...missing.map(p => `Submodule ${p} is not checked out, so its open pull requests are missing.`),
-  ]
+  const gaps = missing.map(path => ({ path, note: `Submodule ${path} is not checked out, so its open pull requests are missing.` }))
   const found = await Promise.all(
     present.map(async ({ path, dir }) => {
       try {
@@ -156,7 +159,7 @@ async function readOpenElsewhere(deps: Deps, home: RepoRef): Promise<{ open: Map
           .flatMap(p => tiedIssues(p, home, source).map(t => ({ number: t.number, name: `${slug(host.repo)}#${p.number}` })))
       } catch (e) {
         if (!(e instanceof RanniError)) throw e
-        notes.push(`Submodule ${path}: its open pull requests could not be read. ${e.message}`)
+        gaps.push({ path, note: `Submodule ${path}: its open pull requests could not be read. ${e.message}` })
         return []
       }
     }),
@@ -166,6 +169,11 @@ async function readOpenElsewhere(deps: Deps, home: RepoRef): Promise<{ open: Map
     const names = open.get(number) ?? []
     if (!names.includes(name)) open.set(number, [...names, name])
   }
+  // In path order, whatever answered first.
+  const notes = [
+    ...(reason ? [`Submodules could not be listed, so their open pull requests are missing: ${reason}.`] : []),
+    ...gaps.sort((a, b) => (a.path < b.path ? -1 : 1)).map(g => g.note),
+  ]
   return { open, notes }
 }
 
@@ -214,49 +222,116 @@ export async function runReconcile(deps: Deps, o: { dryRun: boolean }): Promise<
 
   const merged = new Set([...ties.values()].flat().map(t => t.pr).filter(p => p.state === 'MERGED'))
   const landings = await readLandings(host, [...merged], listing.pullRequests, defaultBranch)
-  const answers = new Map<number, HostComment>()
-  for (const issue of issues) {
-    if (waitingLabel(issue) === undefined) continue
-    const answer = answerTo(await host.listComments(issue.number))
-    if (answer) answers.set(issue.number, answer)
-  }
-  const named = beyond.size ? await host.getIssues([...beyond.keys()]) : new Map<number, HostIssue>()
-  for (const [number, prs] of beyond) {
-    if (named.get(number)?.state === 'closed') warn(number, 'closed-with-open-pr', ascending(prs))
-  }
 
-  // Everything is read; only now is anything written.
   let stopped: string | undefined
-  /** Makes one write; what went wrong when it fails. */
-  const write = async (action: () => Promise<unknown>): Promise<string | undefined> => {
-    if (stopped !== undefined) return `Not tried: the run stopped. ${stopped}`
+  /** Makes one host call about one thing; says why when it fails, and after a failure that stops the run. */
+  const attempt = async <T>(call: () => Promise<T>): Promise<{ value: T; failure?: undefined } | { failure: string }> => {
+    if (stopped !== undefined) return { failure: `Not tried: the run stopped. ${stopped}` }
     try {
-      await action()
+      return { value: await call() }
     } catch (e) {
       if (!(e instanceof RanniError)) throw e
       if (e instanceof HostError && STOPPING.includes(e.kind)) stopped = e.message
-      return e.message
+      return { failure: e.message }
+    }
+  }
+  const fail = (number: number, reason: string) => model.failed.push({ id: id(number), reason })
+
+  const answers = new Map<number, HostComment>()
+  const unread = new Set<number>()
+  for (const issue of issues) {
+    if (waitingLabel(issue) === undefined) continue
+    const comments = await attempt(() => host.listComments(issue.number))
+    if (comments.failure !== undefined) {
+      fail(issue.number, comments.failure)
+      unread.add(issue.number)
+      continue
+    }
+    const answer = answerTo(comments.value)
+    if (answer) answers.set(issue.number, answer)
+  }
+  if (beyond.size) {
+    const named = await attempt(() => host.getIssues([...beyond.keys()]))
+    if (named.failure !== undefined) {
+      model.notes.push(`Closed issues named by open pull requests were not checked. ${named.failure}`)
+    } else {
+      for (const [number, prs] of beyond) {
+        if (named.value.get(number)?.state === 'closed') warn(number, 'closed-with-open-pr', ascending(prs))
+      }
     }
   }
 
-  for (let issue of issues) {
-    const { number } = issue
+  // Before each write the issue is read again, so that what a person did during the run is not overwritten. A
+  // pull request opened since the listing is not seen: listing them all again before each close costs too much.
+  const readAgain = async (number: number) => (await host.getIssues([number])).get(number)
+  const gone = (number: number) =>
+    model.notes.push(`${id(number)} was closed or removed during the run, so it was left as it is.`)
+  const judged = (issue: HostIssue) => {
+    const verdict = judge(issue, ties.get(issue.number) ?? [], landings, elsewhere.open.get(issue.number) ?? [])
+    if (verdict.action === 'warn') warn(issue.number, verdict.code, verdict.prs, verdict.elsewhere)
+    return verdict
+  }
+  const unwaiting = (issue: HostIssue, label: string) => ({ ...issue, labels: issue.labels.filter(l => l !== label) })
+
+  for (const listed of issues) {
+    const { number } = listed
+    if (unread.has(number)) continue
+    let issue = listed
     const answer = answers.get(number)
-    if (answer) {
-      const label = waitingLabel(issue)!
-      const failure = o.dryRun
-        ? undefined
-        : await write(() => afterWrite(`The label ${label} was not removed.`, host.removeLabel(number, label)))
-      if (failure !== undefined) {
-        model.failed.push({ id: id(number), reason: failure })
+    if (answer && o.dryRun) {
+      model.answered.push({ id: id(number), by: answer.author })
+      issue = unwaiting(listed, waitingLabel(listed)!)
+    } else if (answer) {
+      const before = await attempt(async () => {
+        const issue = await readAgain(number)
+        if (issue?.state !== 'open') return undefined
+        const label = waitingLabel(issue)
+        return { label, answer: label === undefined ? undefined : answerTo(await host.listComments(number)) }
+      })
+      if (before.failure !== undefined) {
+        fail(number, before.failure)
         continue
       }
-      model.answered.push({ id: id(number), by: answer.author })
-      issue = { ...issue, labels: issue.labels.filter(l => l !== label) }
+      if (!before.value) {
+        gone(number)
+        continue
+      }
+      const { label, answer: still } = before.value
+      // Without a label and an answer now, it is left as it is and judged as it was listed: waiting.
+      if (label !== undefined && still) {
+        const removal = await attempt(() => afterWrite(`The label ${label} was not removed.`, host.removeLabel(number, label)))
+        if (removal.failure !== undefined) {
+          fail(number, removal.failure)
+          continue
+        }
+        model.answered.push({ id: id(number), by: still.author })
+        // It waits no more only when the host shows the label gone.
+        const after = await attempt(() => readAgain(number))
+        if (after.failure !== undefined) {
+          fail(number, after.failure)
+          continue
+        }
+        if (after.value?.state !== 'open') {
+          gone(number)
+          continue
+        }
+        issue = after.value
+      }
     }
 
-    const verdict = judge(issue, ties.get(number) ?? [], landings, elsewhere.open.get(number) ?? [])
-    if (verdict.action === 'warn') warn(number, verdict.code, verdict.prs, verdict.elsewhere)
+    let verdict = judged(issue)
+    if (verdict.action === 'close' && !o.dryRun) {
+      const fresh = await attempt(() => readAgain(number))
+      if (fresh.failure !== undefined) {
+        fail(number, fresh.failure)
+        continue
+      }
+      if (fresh.value?.state !== 'open') {
+        gone(number)
+        continue
+      }
+      verdict = judged(fresh.value)
+    }
     if (verdict.action !== 'close') continue
     const closed: ReconcileModel['closed'][number] = { id: id(number), provedBy: verdict.provedBy }
     if (o.dryRun) {
@@ -264,17 +339,17 @@ export async function runReconcile(deps: Deps, o: { dryRun: boolean }): Promise<
       continue
     }
     // Closed first, so that a failure cannot repeat the comment on every run.
-    const failure = await write(() => host.closeIssue(number, 'completed'))
-    if (failure !== undefined) {
-      model.failed.push({ id: id(number), reason: failure })
+    const closing = await attempt(() => host.closeIssue(number, 'completed'))
+    if (closing.failure !== undefined) {
+      fail(number, closing.failure)
       continue
     }
     model.closed.push(closed)
     const comment = `${RECONCILE_MARKER}\nClosed by \`ranni reconcile\`: ${proof(verdict.provedBy, defaultBranch)}.`
-    const uncommented = await write(() => host.addComment(number, comment))
-    if (uncommented !== undefined) {
+    const commenting = await attempt(() => host.addComment(number, comment))
+    if (commenting.failure !== undefined) {
       closed.commented = false
-      model.notes.push(`${closed.id} was closed, but the comment saying why was not posted. ${uncommented}`)
+      model.notes.push(`${closed.id} was closed, but the comment saying why was not posted. ${commenting.failure}`)
     }
   }
   model.warnings.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)))

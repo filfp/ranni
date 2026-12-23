@@ -169,10 +169,19 @@ describe('issues', () => {
   test('listComments', async () => {
     const { host, sent } = hostWith({ Comments: comments })
     expect(await host.listComments(1)).toEqual([
-      { body: 'First', author: 'member-one', trusted: true, createdAt: '2026-01-02T00:00:00Z', url: 'https://github.com/o/r/issues/1#issuecomment-1' },
-      { body: 'Second', author: '', trusted: false, createdAt: '2026-01-03T00:00:00Z', url: 'https://github.com/o/r/issues/1#issuecomment-2' },
+      { body: 'First', author: 'member-one', authorIsBot: false, trusted: true, createdAt: '2026-01-02T00:00:00Z', url: 'https://github.com/o/r/issues/1#issuecomment-1' },
+      { body: 'Second', author: '', authorIsBot: false, trusted: false, createdAt: '2026-01-03T00:00:00Z', url: 'https://github.com/o/r/issues/1#issuecomment-2' },
     ])
     expect(sent[0]!.variables).toEqual({ owner: 'o', name: 'r', number: 1 })
+  })
+
+  test.each([
+    { __typename: 'Bot', login: 'github-actions' },
+    { __typename: 'User', login: 'helper[bot]' },
+  ])('a comment by $login is a bot\'s', async author => {
+    const node = { body: 'Stale.', url: 'u', createdAt: '2026-01-02T00:00:00Z', author, authorAssociation: 'NONE', viewerDidAuthor: true }
+    const { host } = hostWith({ Comments: { data: { repository: { issue: { comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [node] } } } } } })
+    expect(await host.listComments(1)).toMatchObject([{ authorIsBot: true, trusted: true }])
   })
 })
 

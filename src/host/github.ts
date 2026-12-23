@@ -6,6 +6,7 @@ import {
   compareQuery,
   DONE_PULL_REQUESTS_QUERY,
   ISSUES_QUERY,
+  isBot,
   issuesByNumberQuery,
   objectsQuery,
   openPullRequestsQuery,
@@ -163,7 +164,7 @@ interface RestIssue {
   created_at: string; updated_at: string
 }
 
-interface RestComment { body?: string; html_url: string; created_at: string; user: { login: string } | null }
+interface RestComment { body?: string; html_url: string; created_at: string; user: { login: string; type: string } | null }
 
 interface RestPullRequest {
   number: number; title: string; body: string | null; html_url: string; state: string; draft?: boolean
@@ -188,13 +189,17 @@ const writtenIssue = (answer: RestIssue): HostIssue => ({
   updatedAt: answer.updated_at,
 })
 
-const writtenComment = (answer: RestComment): HostComment => ({
-  body: answer.body ?? '',
-  author: answer.user?.login ?? '',
-  trusted: true,
-  createdAt: answer.created_at,
-  url: answer.html_url,
-})
+function writtenComment(answer: RestComment): HostComment {
+  const author = answer.user?.login ?? ''
+  return {
+    body: answer.body ?? '',
+    author,
+    authorIsBot: isBot(answer.user?.type, author),
+    trusted: true,
+    createdAt: answer.created_at,
+    url: answer.html_url,
+  }
+}
 
 /** A pull request just opened: it has no review and no checks yet. */
 function openedPullRequest(answer: RestPullRequest): HostPullRequest {
@@ -209,7 +214,7 @@ function openedPullRequest(answer: RestPullRequest): HostPullRequest {
     base: answer.base.ref,
     sameRepo: answer.head.repo?.id === answer.base.repo.id,
     author,
-    authorIsBot: answer.user?.type === 'Bot' || author.endsWith('[bot]'),
+    authorIsBot: isBot(answer.user?.type, author),
     updatedAt: answer.updated_at,
     isDraft: answer.draft === true,
     reviewDecision: '',
