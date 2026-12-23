@@ -175,7 +175,7 @@ export function fakeHost(seed: {
       write('createPullRequest', [input], () => {
         checkLength(input)
         const { draft, ...fields } = input
-        if ([...pullRequests.values()].some(p => p.state === 'OPEN' && p.head === fields.head && p.base === fields.base)) {
+        if ([...pullRequests.values()].some(p => p.state === 'OPEN' && p.sameRepo && p.head === fields.head && p.base === fields.base)) {
           throw new HostError('other', `A pull request from ${fields.head} into ${fields.base} is already open.`)
         }
         const pullRequest = newPullRequest({ ...fields, isDraft: draft })

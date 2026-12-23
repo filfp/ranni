@@ -37,7 +37,7 @@ export function renderJson(model: object): string {
  * Titles, names and questions are written by others and reach the terminal. Line breaks and tabs become a
  * space; other control characters, and the ones that reorder text, are dropped.
  */
-const printable = (line: string) => line.replace(/[\t\r\n]+/g, ' ').replace(DROPPED, '')
+export const printable = (line: string) => line.replace(/[\t\r\n]+/g, ' ').replace(DROPPED, '')
 const printed = (lines: string[]) => lines.map(printable).join('\n') + '\n'
 
 const prName = (p: ItemStatus['pullRequests'][number]) => `PR ${p.repo ?? ''}#${p.number}`

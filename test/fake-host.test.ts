@@ -164,3 +164,8 @@ describe('fakeHost', () => {
     await host.createPullRequest({ ...pr, base: 'development' })
   })
 })
+
+test("a fork's open pull request does not count as a duplicate", async () => {
+  const host = fakeHost({ pullRequests: [{ number: 1, head: 'h', base: 'main', sameRepo: false }] })
+  await host.createPullRequest({ title: 't', body: '', head: 'h', base: 'main', draft: false })
+})

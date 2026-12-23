@@ -8,7 +8,7 @@ export const WAITING_LABEL = { name: 'waiting', color: 'd93f0b', description: 'W
 export type Item = HostIssue & { comments: HostComment[] }
 
 /** Text given by the caller, without trailing white space; undefined when there is none. */
-function given(text: string | undefined): string | undefined {
+export function given(text: string | undefined): string | undefined {
   const trimmed = text?.trimEnd()
   if (!trimmed) return undefined
   // Ranni would later read such a marker as its own.
@@ -38,7 +38,7 @@ async function findIssue(host: HostService, number: number): Promise<HostIssue> 
   return issue
 }
 
-async function findOpenIssue(host: HostService, number: number): Promise<HostIssue> {
+export async function findOpenIssue(host: HostService, number: number): Promise<HostIssue> {
   const issue = await findIssue(host, number)
   if (issue.state === 'closed') throw new RanniError(`#${number} is closed.`)
   return issue

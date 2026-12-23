@@ -1,12 +1,15 @@
 import { readFileSync } from 'node:fs'
+import { runCheck } from './check'
 import { RanniError } from './errors'
+import { runStart, runSubmit } from './flow'
+import { runCommitMsg } from './hook'
 import { connector, type Connect } from './host/resolve'
 import { runInit } from './init'
 import type { Io } from './init'
 import { renderImport, runImport } from './import'
 import { INPUT_WAIT_MS } from './input'
 import { closeItem, createItem, noteItem, resumeItem, showItem, waitItem } from './item'
-import { renderHuman, renderItem, renderJson } from './render'
+import { printable, renderHuman, renderItem, renderJson } from './render'
 import { run, type Runner } from './runner'
 import { buildStatus, parseId } from './status'
 
@@ -23,25 +26,42 @@ Usage:
   ranni wait <id> <question>              Ask a question; its context from standard input
   ranni resume <id>                       Stop waiting; comment standard input when given
   ranni close <id> [--not-planned]        Close an issue; comment standard input when given
+  ranni start <id> [--from <branch>]      Create or switch to the issue's branch and install the commit hook
+  ranni submit [--part] [--base <branch>] [--title <title>] [--draft]
+                                          Push the branch and open its pull request, with 'Closes #id'
+                                          ('Refs #id' with --part); its body from standard input
+  ranni check --pr <n>                    Fail a pull request that names no open issue, or a waiting one
+  ranni hook commit-msg <file>            Run by the commit hook: add 'Refs: #id' from the branch name
   adapter | ranni import [--dry-run] [--json] [--kind <kind>]
                                           Create work items from JSON Lines on standard input
                                           (origin, title, body, waiting); skip origins already present
   ranni --help | --version
+
+Put -- before text that starts with a dash. A title that does is written --title=<title>.
 `
 
-/** Splits a command's arguments into its `count` words and the flags it takes. */
-function parseArgs(args: string[], usage: string, count: number, flags: string[] = []) {
+/** Splits a command's arguments into its `count` words, the flags it takes and the values of its `options`. */
+function parseArgs(args: string[], usage: string, count: number, flags: string[] = [], options: string[] = []) {
   const words: string[] = []
   const given = new Set<string>()
-  let options = true
-  for (const a of args) {
-    if (options && a === '--') options = false
-    else if (options && flags.includes(a)) given.add(a)
-    else if (options && a.startsWith('-')) throw new RanniError(`Unknown option ${a}. Put -- before text that starts with a dash.`)
+  const values: Record<string, string | undefined> = {}
+  let reading = true
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!
+    const equals = a.indexOf('=')
+    const name = equals < 0 ? a : a.slice(0, equals)
+    if (reading && a === '--') reading = false
+    else if (reading && options.includes(name)) {
+      // A value that starts with a dash is taken only when written --name=value.
+      const value = equals < 0 ? args[++i] : a.slice(equals + 1)
+      if (!value || (equals < 0 && value.startsWith('-'))) throw new RanniError(`${name} needs a value.`)
+      values[name] = value
+    } else if (reading && flags.includes(a)) given.add(a)
+    else if (reading && a.startsWith('-')) throw new RanniError(`Unknown option ${a}. Put -- before text that starts with a dash.`)
     else words.push(a)
   }
   if (words.length !== count) throw new RanniError(`Usage: ranni ${usage}`)
-  return { words, given }
+  return { words, given, values }
 }
 
 export async function main(
@@ -139,6 +159,42 @@ export async function main(
         io.out(alreadyClosed ? `#${number} is already closed.${dropped}\n` : `Closed #${number}.\n`)
         return 0
       }
+      case 'start': {
+        const { words, values } = parseArgs(rest, 'start <id> [--from <branch>]', 1, [], ['--from'])
+        const id = parseId(words[0]!)
+        const { branch, created, hook } = await runStart({ ...deps, now: new Date(), cwd }, { id, from: values['--from'] })
+        io.out(`${created ? 'Created' : 'Switched to'} branch ${printable(branch)}.\n`)
+        if (hook === 'installed') io.out('Installed the commit-msg hook.\n')
+        else if (hook !== 'present') io.out(`The commit-msg hook was not installed. Add this line to it by hand:\n  ${hook.manual}\n`)
+        return 0
+      }
+      case 'submit': {
+        const usage = 'submit [--part] [--base <branch>] [--title <title>] [--draft]'
+        const { given, values } = parseArgs(rest, usage, 0, ['--part', '--draft'], ['--base', '--title'])
+        const options = { part: given.has('--part'), draft: given.has('--draft'), base: values['--base'], title: values['--title'] }
+        const body = await text()
+        const pr = await runSubmit({ ...deps, now: new Date(), cwd }, options, body ?? '')
+        io.out(`${pr.created ? 'Opened' : 'Already open:'} #${pr.number}  ${printable(pr.url)}\n`)
+        if (pr.added) io.out(`Added "${pr.added}" to its description.\n`)
+        if (pr.stillCloses !== undefined) io.out(`Its description still closes #${pr.stillCloses}, although --part was given.\n`)
+        if (pr.textDropped) io.out('The text was not added: the pull request already exists.\n')
+        if (!pr.created && (options.title !== undefined || options.draft)) io.out('--title and --draft apply only to a new pull request.\n')
+        return 0
+      }
+      case 'check': {
+        const usage = 'check --pr <n>'
+        const id = parseArgs(rest, usage, 0, [], ['--pr']).values['--pr']
+        if (id === undefined) throw new RanniError(`Usage: ranni ${usage}`)
+        const result = await runCheck(await deps.connect(cwd), parseId(id))
+        io.out(`${printable(result.ok ? result.why : result.reason)}\n`)
+        return result.ok ? 0 : 1
+      }
+      case 'hook': {
+        const [name, file] = parseArgs(rest, 'hook commit-msg <file>', 2).words
+        if (name !== 'commit-msg') throw new RanniError(`Unknown hook "${name}".`)
+        await runCommitMsg(deps.run, cwd, file!)
+        return 0
+      }
       case 'import': {
         let json = false
         let dryRun = false
@@ -165,7 +221,7 @@ export async function main(
     }
   } catch (e) {
     if (e instanceof RanniError) {
-      io.err(`ranni: ${e.message}\n`)
+      io.err(`ranni: ${e.message.split('\n').map(printable).join('\n')}\n`)
       return 1
     }
     throw e
