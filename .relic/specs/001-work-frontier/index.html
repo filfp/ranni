@@ -363,7 +363,7 @@
       <li>Only <code>closed-unmerged</code> looks at pull requests closed without merging.</li>
       <li>Only pull requests of the root repository prove that work landed. An issue completed from a submodule is left to the host's own closing.</li>
       <li>From submodules it reads the open pull requests, only for the <code>open-pr</code> warning.</li>
-      <li>A submodule it cannot read gives a note and does not stop a close. This is common in the workflow, whose token usually cannot read other private repositories. There, an issue can close while a submodule's pull request for it is still open.</li>
+      <li>A submodule it cannot read, or that is not checked out, gives a note and does not stop a close. This is common in the workflow, whose checkout does not fetch submodules by default and whose token usually cannot read other private repositories. There, an issue can close while a submodule's pull request for it is still open.</li>
       <li>Running it again changes nothing. <code>--dry-run</code> reports the same without writing.</li>
       <li>A close that fails is reported, the others still close, and the exit status is 1. Warnings alone exit 0.</li>
     </ul>

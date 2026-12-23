@@ -124,7 +124,7 @@ Still judgment, so still the agent's or the developer's: splitting work, writing
 | `closed-unmerged` | Its only PRs were closed without merging |
 | `closed-with-open-pr` | The issue is closed and an open PR still says it completes it |
 
-From submodules, `reconcile` reads the open PRs, only for `open-pr`. A submodule it cannot read gives a note and does not stop a close: a workflow's token usually cannot read other private repositories, so there an issue can close while a submodule's PR for it is still open.
+From submodules, `reconcile` reads the open PRs, only for `open-pr`. A submodule it cannot read, or that is not checked out, gives a note and does not stop a close: a workflow's checkout does not fetch submodules by default, and its token usually cannot read other private repositories, so there an issue can close while a submodule's PR for it is still open.
 
 Ranni does not schedule it. `ranni init` writes a workflow that runs it on every push to the default branch, on a reply to a waiting issue, and daily, and runs `check` on pull requests; `--no-workflow` leaves it out. Any other caller may run both commands too.
 
@@ -545,6 +545,8 @@ export interface StatusModel {
   notes: string[]; items: ItemStatus[]; untracked: UntrackedPullRequest[]
 }
 export function parseId(s: string): number // '#123' or '123'; RanniError otherwise
+// src/git.ts: the declared submodules, split by whether each folder is its own checkout
+export async function readSubmodules(run: Runner, top: string): Promise<{ present: { path: string; dir: string }[]; missing: string[] }>
 ```
 
 - [ ] **Step 1: Write the failing tests** on `fakeHost` and `fakeRunner`:
@@ -656,7 +658,7 @@ export function checkPullRequest(pr: HostPullRequest & { labels: string[] }, iss
 **Files:** Create `src/reconcile.ts`. Modify `src/cli.ts`. Test: `test/reconcile.test.ts`.
 
 **Interfaces:**
-- Consumes: `Deps` (`connect` for each submodule), `HostService`, `tiesTo`, `readLandings`, `RECONCILE_MARKER`; `submodulePaths` (`src/git.ts`)
+- Consumes: `Deps` (`connect` for each submodule), `HostService`, `tiesTo`, `readLandings`, `RECONCILE_MARKER`; `readSubmodules` (`src/git.ts`, Task 7)
 - Produces:
 
 ```ts
@@ -664,12 +666,12 @@ export type WarningCode = 'reopened' | 'open-pr' | 'partial' | 'no-keyword' | 'e
   | 'waiting' | 'closed-unmerged' | 'closed-with-open-pr'
 export type Verdict =
   | { action: 'close'; provedBy: { pr: number; via: number[] }[] }
-  | { action: 'warn'; code: WarningCode; prs: number[] }
+  | { action: 'warn'; code: WarningCode; prs: number[]; elsewhere: string[] }
   | { action: 'none' }
 /** The first trusted, unmarked comment after the newest question. Pure. */
 export function answerTo(comments: HostComment[]): HostComment | undefined
 /** Pure. */
-export function judge(issue: HostIssue, ties: Tie[], landings: Map<number, Landing>): Verdict
+export function judge(issue: HostIssue, ties: Tie[], landings: Map<number, Landing>, openElsewhere: string[]): Verdict // submodules' open tied PRs, as 'owner/repo#4'
 export interface ReconcileModel {
   formatVersion: 1; dryRun: boolean
   /** Waiting issues a trusted person answered: the label was removed. */
@@ -691,7 +693,7 @@ export async function runReconcile(deps: Deps, o: { dryRun: boolean }): Promise<
   - An answered issue loses the label, is in `answered`, and is judged in the same run as not waiting.
   - A second run on the same host makes no write. `--dry-run` makes none and reports the same `closed`.
   - An open PR in a submodule saying `Closes o/root#12` or `Refs o/root#12` gives `open-pr` for #12 and no close; the warning's `text` names it as `owner/repo#4`, and `prs` holds only root PRs. A merged one there changes nothing.
-  - A submodule whose host fails gives a note, and #12 still closes, exit status 0.
+  - A submodule whose host fails, or that is not checked out, gives a note, and #12 still closes, exit status 0. One not checked out never reads the root repository a second time.
   - A completing PR closed without merging, beside one that landed, does not stop the close.
   - One failing close is in `failed`, the others still close, exit status 1. Warnings alone exit 0.
   - `listPullRequests` receives `limit: 2000` and `since` equal to the oldest open issue's `createdAt`; `truncated` adds a note. With no open issues it still checks `closed-with-open-pr`.
