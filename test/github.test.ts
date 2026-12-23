@@ -1,0 +1,386 @@
+import { describe, expect, spyOn, test } from 'bun:test'
+import { createGitHub, github, githubToken, toHostError } from '../src/host/github'
+import { providerFor } from '../src/host/resolve'
+import { HostError } from '../src/host/types'
+import { fail, fakeRunner, ok } from './fakes'
+import comments from './fixtures/github/comments.json'
+import compare from './fixtures/github/compare.json'
+import issuesByNumber from './fixtures/github/issues-by-number.json'
+import issues from './fixtures/github/issues.json'
+import noStack from './fixtures/github/no-stack.json'
+import pullsDone from './fixtures/github/pulls-done.json'
+import pullsOpen from './fixtures/github/pulls-open.json'
+import repository from './fixtures/github/repository.json'
+
+const REPO = { host: 'github.com', owner: 'o', name: 'r' }
+const TOKEN = 'made-up-token-0000'
+
+interface Sent { url: string; query: string; operation: string; variables: Record<string, any> }
+type Reply = unknown | ((sent: Sent) => unknown)
+
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } })
+
+/** A host whose `fetch` answers by GraphQL operation name. */
+function hostWith(replies: Record<string, Reply>) {
+  const sent: Sent[] = []
+  const fetch = (async (url: unknown, init?: { body?: unknown }) => {
+    const { query, variables = {} } = JSON.parse(String(init?.body))
+    const operation = /query (\w+)/.exec(query)?.[1] ?? ''
+    const call = { url: String(url), query, operation, variables }
+    sent.push(call)
+    const reply = replies[operation]
+    if (reply === undefined) throw new Error(`no reply for ${operation}`)
+    const body = typeof reply === 'function' ? reply(call) : reply
+    return body instanceof Response ? body : json(body)
+  }) as typeof globalThis.fetch
+  return { host: createGitHub(REPO, TOKEN, fetch), sent }
+}
+
+const page = (connection: 'issues' | 'pullRequests', nodes: unknown[], endCursor?: string) => ({
+  data: { repository: { [connection]: { pageInfo: { hasNextPage: endCursor !== undefined, endCursor: endCursor ?? 'end' }, nodes } } },
+})
+
+describe('githubToken', () => {
+  test('GITHUB_TOKEN wins, trimmed, and gh is not called', async () => {
+    const run = fakeRunner({})
+    expect(await githubToken(run, { GITHUB_TOKEN: ' abc \n' })).toBe('abc')
+    expect(run.calls).toEqual([])
+  })
+
+  test.each([{}, { GITHUB_TOKEN: '' }, { GITHUB_TOKEN: '  ' }])('asks gh when the variable is %p', async env => {
+    const run = fakeRunner({ 'gh auth token': ok('from-gh\n') })
+    expect(await githubToken(run, env)).toBe('from-gh')
+    expect(run.calls).toEqual([{ cmd: 'gh', args: ['auth', 'token', '--hostname', 'github.com'] }])
+  })
+
+  test.each<Record<string, ReturnType<typeof ok>>>([{ 'gh auth token': fail('not logged in') }, { 'gh auth token': ok('\n') }, {}])(
+    'no token is an auth error: %p',
+    async replies => {
+      const error = await githubToken(fakeRunner(replies), {}).catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(HostError)
+      expect(error).toMatchObject({ kind: 'auth', message: 'No GitHub token: set GITHUB_TOKEN or run `gh auth login`.' })
+    },
+  )
+})
+
+describe('provider', () => {
+  test('github.com is GitHub, and nothing else is', async () => {
+    expect(providerFor('github.com')).toBe(github)
+    expect(() => providerFor('example.test')).toThrow('does not support')
+    const host = await github.connect(REPO, { run: fakeRunner({}), env: { GITHUB_TOKEN: TOKEN } })
+    expect(host.repo).toEqual(REPO)
+    expect(host.limits).toEqual({ title: 256, body: 65536 })
+  })
+})
+
+describe('issueUrl', () => {
+  const { issueUrl } = hostWith({}).host
+  const match = (text: string) => issueUrl.exec(text)?.groups
+
+  test.each([
+    'https://github.com/o/r/issues/12',
+    'https://github.com/o/r/issues/12#issuecomment-1',
+    'https://github.com/o/r/issues/12?tab=x',
+    'see https://github.com/o/r/issues/12, then',
+  ])('matches %s', text => expect({ ...match(text) }).toEqual({ owner: 'o', name: 'r', number: '12' }))
+
+  test.each([
+    'http://github.com/o/r/issues/12',
+    'https://example.test/o/r/issues/12',
+    'https://github.com/o/r/pull/12',
+    'https://github.com/o/sub/r/issues/12',
+    'https://github.com/o/r/issues/12abc',
+    'https://github.com/o/r/issues/12/events',
+  ])('does not match %s', text => expect(match(text)).toBeUndefined())
+
+  test.each([
+    'https://github.com/' + 'a'.repeat(200_000),
+    'https://github.com/o/' + 'a'.repeat(200_000),
+    'https://github.com/o/r/issues/' + '1'.repeat(200_000) + 'x',
+    'https://github.com/'.repeat(11_000),
+  ])('stays linear on hostile text %#', text => {
+    expect(text.length).toBeGreaterThanOrEqual(200_000)
+    const start = performance.now()
+    expect([...text.matchAll(new RegExp(issueUrl.source, 'gi'))]).toEqual([])
+    expect(performance.now() - start).toBeLessThan(1000)
+  })
+})
+
+describe('issues', () => {
+  test('readRepository', async () => {
+    const { host, sent } = hostWith({ Repository: repository })
+    expect(await host.readRepository()).toEqual({ defaultBranch: 'main', issuesEnabled: true })
+    expect(sent[0]).toMatchObject({ url: 'https://api.github.com/graphql', variables: { owner: 'o', name: 'r' } })
+  })
+
+  test('maps trust, labels, authors and the last reopening', async () => {
+    const { host, sent } = hostWith({ Issues: issues })
+    const list = await host.listOpenIssues()
+    expect(list.map(i => [i.number, i.trusted])).toEqual([[1, true], [2, true], [3, true], [4, true], [5, false], [6, false]])
+    expect(list[0]).toEqual({
+      number: 1, title: 'Reopened', body: 'Body', url: 'https://github.com/o/r/issues/1', state: 'open',
+      labels: ['waiting'], author: 'owner-one', trusted: true, createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-05T00:00:00Z', reopenedAt: '2026-01-04T00:00:00Z',
+    })
+    expect(list[1]!.reopenedAt).toBeUndefined()
+    expect(list[5]).toMatchObject({ author: '', state: 'closed' })
+    expect(sent[0]!.query).toContain('issues(states: OPEN, first: 100')
+    expect(sent[0]!.query).toContain('timelineItems(last: 1, itemTypes: [REOPENED_EVENT])')
+  })
+
+  test('reads every page', async () => {
+    const node = issues.data.repository.issues.nodes[0]!
+    const nodes = Array.from({ length: 101 }, (_, i) => ({ ...node, number: i + 1 }))
+    const { host, sent } = hostWith({
+      Issues: ({ variables }: Sent) =>
+        variables.cursor === 'p2' ? page('issues', nodes.slice(100)) : page('issues', nodes.slice(0, 100), 'p2'),
+    })
+    expect((await host.listOpenIssues()).map(i => i.number)).toEqual(nodes.map(n => n.number))
+    expect(sent).toHaveLength(2)
+  })
+
+  test('getIssues sends the numbers as variables and leaves unknown ones out', async () => {
+    const { host, sent } = hostWith({ IssuesByNumber: issuesByNumber })
+    const found = await host.getIssues([2, 99])
+    expect([...found.keys()]).toEqual([2])
+    expect(found.get(2)).toMatchObject({ state: 'closed', trusted: true })
+    expect(sent[0]!.variables).toEqual({ owner: 'o', name: 'r', n0: 2, n1: 99 })
+    expect(sent[0]!.query).not.toContain('99')
+  })
+
+  test('getIssues asks nothing for no numbers, and 50 at a time', async () => {
+    const { host, sent } = hostWith({ IssuesByNumber: { data: { repository: {} } } })
+    expect((await host.getIssues([])).size).toBe(0)
+    expect(sent).toHaveLength(0)
+    await host.getIssues(Array.from({ length: 51 }, (_, i) => i + 1))
+    expect(sent.map(s => Object.keys(s.variables).length - 2)).toEqual([50, 1])
+  })
+
+  test('getIssues does not hide a missing repository', async () => {
+    const { host } = hostWith({
+      IssuesByNumber: { data: { repository: null }, errors: [{ type: 'NOT_FOUND', path: ['repository'], message: 'No repository.' }] },
+    })
+    await expect(host.getIssues([1])).rejects.toMatchObject({ kind: 'not-found' })
+  })
+
+  test('listComments', async () => {
+    const { host, sent } = hostWith({ Comments: comments })
+    expect(await host.listComments(1)).toEqual([
+      { body: 'First', author: 'member-one', trusted: true, createdAt: '2026-01-02T00:00:00Z', url: 'https://github.com/o/r/issues/1#issuecomment-1' },
+      { body: 'Second', author: '', trusted: false, createdAt: '2026-01-03T00:00:00Z', url: 'https://github.com/o/r/issues/1#issuecomment-2' },
+    ])
+    expect(sent[0]!.variables).toEqual({ owner: 'o', name: 'r', number: 1 })
+  })
+})
+
+describe('pull requests', () => {
+  const done = (number: number, updatedAt: string) => ({ ...pullsDone.data.repository.pullRequests.nodes[0]!, number, updatedAt })
+  const noOpen = page('pullRequests', [])
+
+  test('maps open, squashed and merged ones', async () => {
+    const { host, sent } = hostWith({ OpenPullRequests: pullsOpen, DonePullRequests: pullsDone })
+    const { pullRequests, truncated } = await host.listPullRequests({ limit: 2 })
+    expect(truncated).toBe(true)
+    expect(pullRequests.map(p => p.number)).toEqual([10, 9, 8])
+    expect(pullRequests[0]).toEqual({
+      number: 10, title: 'Open work', body: 'Refs #1', url: 'https://github.com/o/r/pull/10', state: 'OPEN',
+      head: 'issue/1-work', base: 'main', sameRepo: false, author: 'robot-one', authorIsBot: true,
+      updatedAt: '2026-03-01T00:00:00Z', bodyEditedAt: '2026-02-01T00:00:00Z', isDraft: true,
+      reviewDecision: 'CHANGES_REQUESTED', failingChecks: 2, unresolvedThreads: 1,
+      stack: { number: 24, position: 3, size: 6, base: 'main' },
+    })
+    expect(pullRequests[1]).toEqual({
+      number: 9, title: 'Squashed', body: 'Closes #1', url: 'https://github.com/o/r/pull/9', state: 'MERGED',
+      head: 'issue/1-first', base: 'main', sameRepo: true, author: '', authorIsBot: false,
+      updatedAt: '2026-02-09T00:00:00Z', mergedAt: '2026-02-09T00:00:00Z', mergeCommit: 'aaa', rewritten: true,
+      isDraft: false, reviewDecision: '', failingChecks: 0,
+    })
+    expect(pullRequests[2]).toMatchObject({ mergeCommit: 'bbb', rewritten: false, base: 'development' })
+    const open = sent.find(s => s.operation === 'OpenPullRequests')!
+    expect(open.query).toContain('pullRequests(states: OPEN, first: 50')
+    expect(sent.find(s => s.operation === 'DonePullRequests')!.query).toContain('orderBy: { field: UPDATED_AT, direction: DESC }')
+  })
+
+  test('stops at the first page that ends before `since`, and drops the older ones', async () => {
+    const { host, sent } = hostWith({
+      OpenPullRequests: noOpen,
+      DonePullRequests: page('pullRequests', [done(2, '2026-03-02T00:00:00Z'), done(1, '2026-01-01T00:00:00Z')], 'next'),
+    })
+    const read = await host.listPullRequests({ limit: 2000, since: '2026-02-01T00:00:00Z' })
+    expect(read.pullRequests.map(p => p.number)).toEqual([2])
+    expect(read.truncated).toBe(false)
+    expect(sent.filter(s => s.operation === 'DonePullRequests')).toHaveLength(1)
+  })
+
+  test.each<{ limit: number; pages: number; numbers: number[]; truncated: boolean }>([
+    { limit: 4, pages: 2, numbers: [6, 5, 4, 3], truncated: true },
+    { limit: 3, pages: 2, numbers: [6, 5, 4], truncated: true },
+    { limit: 2, pages: 1, numbers: [6, 5], truncated: true },
+    { limit: 6, pages: 3, numbers: [6, 5, 4, 3, 2, 1], truncated: false },
+  ])('keeps at most $limit merged and closed ones', async ({ limit, pages, numbers, truncated }) => {
+    const all = [6, 5, 4, 3, 2, 1].map(n => done(n, `2026-01-0${n}T00:00:00Z`))
+    const { host, sent } = hostWith({
+      OpenPullRequests: noOpen,
+      DonePullRequests: ({ variables }: Sent) => {
+        const from = Number(variables.cursor ?? 0)
+        return page('pullRequests', all.slice(from, from + 2), from + 2 < all.length ? String(from + 2) : undefined)
+      },
+    })
+    const read = await host.listPullRequests({ limit })
+    expect(read.pullRequests.map(p => p.number)).toEqual(numbers)
+    expect(read.truncated).toBe(truncated)
+    expect(sent.filter(s => s.operation === 'DonePullRequests')).toHaveLength(pages)
+  })
+
+  test('one merged between the two reads is listed once, as merged', async () => {
+    const { host } = hostWith({ OpenPullRequests: pullsOpen, DonePullRequests: page('pullRequests', [done(10, '2026-03-02T00:00:00Z')]) })
+    const { pullRequests } = await host.listPullRequests({ limit: 10 })
+    expect(pullRequests.map(p => [p.number, p.state])).toEqual([[10, 'MERGED']])
+  })
+
+  test('a host without stacks repeats the open listing without them', async () => {
+    const node: Record<string, unknown> = { ...pullsOpen.data.repository.pullRequests.nodes[0]! }
+    delete node.stack
+    delete node.stackEntry
+    const { host, sent } = hostWith({
+      OpenPullRequests: ({ query }: Sent) => (query.includes('stack') ? noStack : page('pullRequests', [node])),
+      DonePullRequests: noOpen,
+    })
+    const [open] = (await host.listPullRequests({ limit: 10 })).pullRequests
+    expect(open).toMatchObject({ number: 10, unresolvedThreads: 1 })
+    expect(open!.stack).toBeUndefined()
+    expect(sent.filter(s => s.operation === 'OpenPullRequests')).toHaveLength(2)
+  })
+
+  test('getPullRequest gives the labels', async () => {
+    const node = { ...pullsOpen.data.repository.pullRequests.nodes[0]!, labels: { nodes: [{ name: 'no-issue' }] } }
+    const { host, sent } = hostWith({ PullRequest: { data: { repository: { pullRequest: node } } } })
+    expect(await host.getPullRequest(10)).toMatchObject({ number: 10, labels: ['no-issue'], failingChecks: 2, unresolvedThreads: 1 })
+    expect(sent[0]!.variables).toEqual({ owner: 'o', name: 'r', number: 10 })
+  })
+
+  test('getPullRequest works without stacks', async () => {
+    const node: Record<string, unknown> = { ...pullsOpen.data.repository.pullRequests.nodes[0]!, labels: { nodes: [] } }
+    delete node.stack
+    delete node.stackEntry
+    const { host } = hostWith({
+      PullRequest: ({ query }: Sent) => (query.includes('stack') ? noStack : { data: { repository: { pullRequest: node } } }),
+    })
+    expect(await host.getPullRequest(10)).toMatchObject({ number: 10, labels: [] })
+  })
+
+  test('getPullRequest gives no open-only fields for a merged one', async () => {
+    const node = {
+      ...pullsDone.data.repository.pullRequests.nodes[0]!,
+      isDraft: false, reviewDecision: 'APPROVED', commits: { nodes: [] }, reviewThreads: { nodes: [{ isResolved: false }] },
+      stack: null, stackEntry: null, labels: { nodes: [] },
+    }
+    const { host } = hostWith({ PullRequest: { data: { repository: { pullRequest: node } } } })
+    const pr = (await host.getPullRequest(9))!
+    expect(pr).toMatchObject({ state: 'MERGED', reviewDecision: '' })
+    expect(pr.unresolvedThreads).toBeUndefined()
+  })
+
+  test('getPullRequest is undefined for an unknown number', async () => {
+    const { host } = hostWith({
+      PullRequest: {
+        data: { repository: { pullRequest: null } },
+        errors: [{ type: 'NOT_FOUND', path: ['repository', 'pullRequest'], message: 'Could not resolve to a PullRequest.' }],
+      },
+    })
+    expect(await host.getPullRequest(404)).toBeUndefined()
+  })
+})
+
+describe('onBranch', () => {
+  const shas = ['s0', 's1', 's2', 's3', 's4']
+
+  test('BEHIND and IDENTICAL are on the branch, and an unknown commit is left out', async () => {
+    const { host, sent } = hostWith({ Compare: compare })
+    expect([...(await host.onBranch(shas, 'main'))]).toEqual([['s0', true], ['s1', true], ['s2', false], ['s3', false]])
+    expect(sent[0]!.variables).toEqual({ owner: 'o', name: 'r', ref: 'refs/heads/main', s0: 's0', s1: 's1', s2: 's2', s3: 's3', s4: 's4' })
+  })
+
+  test('asks for 50 commits a query, and nothing for none', async () => {
+    const { host, sent } = hostWith({ Compare: { data: { repository: { ref: {} } } } })
+    await host.onBranch([], 'main')
+    expect(sent).toHaveLength(0)
+    await host.onBranch(Array.from({ length: 51 }, (_, i) => `s${i}`), 'main')
+    expect(sent.map(s => Object.keys(s.variables).length - 3)).toEqual([50, 1])
+  })
+
+  test('a missing branch is an error', async () => {
+    const { host } = hostWith({ Compare: { data: { repository: { ref: null } } } })
+    await expect(host.onBranch(['s0'], 'gone')).rejects.toMatchObject({ kind: 'not-found' })
+  })
+
+  test('a rate limit is not taken for an unknown commit', async () => {
+    const { host } = hostWith({
+      Compare: { data: { repository: { ref: { c0: null } } }, errors: [{ type: 'RATE_LIMITED', path: ['repository', 'ref', 'c0'], message: 'slow down' }] },
+    })
+    await expect(host.onBranch(['s0'], 'main')).rejects.toMatchObject({ kind: 'rate-limit' })
+  })
+})
+
+test('writes are not there yet', async () => {
+  const { host, sent } = hostWith({})
+  await expect(host.addComment(1, 'x')).rejects.toMatchObject({ kind: 'other', message: 'not written yet' })
+  expect(sent).toHaveLength(0)
+})
+
+describe('errors', () => {
+  const failing = (status: number, headers: Record<string, string> = {}) =>
+    hostWith({ Repository: () => json({ message: `Bad request with ${TOKEN}` }, status, headers) }).host
+  const caught = (read: Promise<unknown>) => read.then(() => expect.unreachable(), (e: unknown) => e as HostError)
+
+  test.each([
+    [401, {}, 'auth'],
+    [403, { 'x-ratelimit-remaining': '0' }, 'rate-limit'],
+    [403, { 'retry-after': '60' }, 'rate-limit'],
+    [429, { 'x-ratelimit-remaining': '0' }, 'rate-limit'],
+    [429, { 'retry-after': '60' }, 'rate-limit'],
+    [403, { 'x-ratelimit-remaining': '12' }, 'forbidden'],
+    [404, {}, 'not-found'],
+    [500, {}, 'other'],
+  ] as const)('status %i %p is %s', async (status, headers, kind) => {
+    const error = await caught(failing(status, headers).readRepository())
+    expect(error).toBeInstanceOf(HostError)
+    expect(error.kind).toBe(kind)
+    expect(error.message).not.toContain(TOKEN)
+  })
+
+  test.each([['NOT_FOUND', 'not-found'], ['FORBIDDEN', 'forbidden'], ['RATE_LIMITED', 'rate-limit'], ['OTHER', 'other']])(
+    'a GraphQL %s is %s',
+    async (type, kind) => {
+      const { host } = hostWith({ Repository: { errors: [{ type, message: `No, ${TOKEN}` }] } })
+      const error = await caught(host.readRepository())
+      expect(error.kind).toBe(kind as HostError['kind'])
+      expect(error.message).not.toContain(TOKEN)
+    },
+  )
+
+  test('a failed fetch is a network error', async () => {
+    const { host } = hostWith({ Repository: () => { throw new TypeError(`fetch failed for ${TOKEN}`) } })
+    const error = await caught(host.readRepository())
+    expect(error.kind).toBe('network')
+    expect(error.message).not.toContain(TOKEN)
+  })
+
+  test('toHostError keeps a HostError and reads anything else as other', () => {
+    const own = new HostError('forbidden', 'No.')
+    expect(toHostError(own)).toBe(own)
+    expect(toHostError('boom')).toMatchObject({ kind: 'other' })
+  })
+
+  test('nothing is printed', async () => {
+    const spies = (['debug', 'info', 'log', 'warn', 'error'] as const).map(m => spyOn(console, m))
+    const { host } = hostWith({ Repository: () => json(repository, 200, { deprecation: 'true', sunset: 'soon' }) })
+    await host.readRepository()
+    await failing(404).readRepository().catch(() => {})
+    for (const spy of spies) {
+      expect(spy).not.toHaveBeenCalled()
+      spy.mockRestore()
+    }
+  })
+})

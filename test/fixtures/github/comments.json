@@ -1,0 +1,8 @@
+{ "data": { "repository": { "issue": { "comments": {
+  "pageInfo": { "hasNextPage": false, "endCursor": "c1" },
+  "nodes": [
+    { "body": "First", "url": "https://github.com/o/r/issues/1#issuecomment-1", "createdAt": "2026-01-02T00:00:00Z",
+      "author": { "__typename": "User", "login": "member-one" }, "authorAssociation": "MEMBER", "viewerDidAuthor": false },
+    { "body": "Second", "url": "https://github.com/o/r/issues/1#issuecomment-2", "createdAt": "2026-01-03T00:00:00Z",
+      "author": null, "authorAssociation": "NONE", "viewerDidAuthor": false }
+  ] } } } } }

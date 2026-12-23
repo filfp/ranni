@@ -27,6 +27,8 @@
     "release": "bun run scripts/publish.ts"
   },
   "dependencies": {
+    "@octokit/core": "7.0.8",
+    "@octokit/plugin-paginate-graphql": "6.0.0",
     "yaml": "2.9.0"
   },
   "devDependencies": {

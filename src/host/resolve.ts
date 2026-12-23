@@ -1,8 +1,9 @@
 import type { Runner } from '../runner'
+import { github } from './github'
 import { HostError, type HostProvider, type HostService, type RepoRef } from './types'
 
 /** The hosts Ranni supports. */
-const PROVIDERS: HostProvider[] = []
+const PROVIDERS: HostProvider[] = [github]
 
 const URL_SCHEMES = ['http:', 'https:', 'ssh:', 'git:']
 /** `[user@]host:path`, the SSH form without a scheme. Two characters at least, so a drive letter is not a host. */
