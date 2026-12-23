@@ -40,6 +40,12 @@ export function hostContract(name: string, make: () => Promise<HostService>): vo
       expect((await get(host, number))?.labels).toEqual([])
     })
 
+    test('removing a label the repository never had succeeds', async () => {
+      const host = await make()
+      const { number } = await create(host)
+      await expect(host.removeLabel(number, 'never-made')).resolves.toBeUndefined()
+    })
+
     test('ensureLabel twice succeeds', async () => {
       const host = await make()
       const label = { name: 'waiting', color: 'ededed', description: 'A question' }

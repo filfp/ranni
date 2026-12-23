@@ -404,12 +404,6 @@ describe('onBranch', () => {
   })
 })
 
-test('writes are not there yet', async () => {
-  const { host, sent } = hostWith({})
-  await expect(host.addComment(1, 'x')).rejects.toMatchObject({ kind: 'other', message: 'not written yet' })
-  expect(sent).toHaveLength(0)
-})
-
 describe('errors', () => {
   const failing = (status: number, headers: Record<string, string> = {}) =>
     hostWith({ Repository: () => json({ message: `Bad request with ${TOKEN}` }, status, headers) }).host

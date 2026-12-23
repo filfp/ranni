@@ -18,7 +18,15 @@ import {
   type IssueNode,
   type PullRequestNode,
 } from './github-queries'
-import { HostError, type HostIssue, type HostProvider, type HostService, type RepoRef } from './types'
+import {
+  HostError,
+  type HostComment,
+  type HostIssue,
+  type HostProvider,
+  type HostPullRequest,
+  type HostService,
+  type RepoRef,
+} from './types'
 
 const Client = Octokit.plugin(paginateGraphQL)
 
@@ -35,7 +43,7 @@ interface OctokitFailure {
   name?: string
   message?: string
   status?: number
-  response?: { headers?: Record<string, unknown> }
+  response?: { headers?: Record<string, unknown>; data?: unknown }
   headers?: Record<string, unknown>
   errors?: GraphqlError[]
   data?: unknown
@@ -71,6 +79,27 @@ function hostError(kind: HostError['kind'], message?: unknown): HostError {
   return new HostError(kind, text[kind])
 }
 
+interface ValidationError { resource?: string; field?: string; code?: string; message?: string }
+/** The body of a refused request. */
+interface Problem { message?: string; errors?: (ValidationError | string)[] }
+
+const problem = (e: unknown): Problem => {
+  const data = (e as OctokitFailure | undefined)?.response?.data
+  return typeof data === 'object' && data !== null ? (data as Problem) : {}
+}
+
+/** Whether GitHub refused the request with this status. */
+const refused = (e: unknown, status: number) => (e as OctokitFailure | undefined)?.status === status
+
+/** What GitHub's validation said, on one line. */
+function validationMessage({ message, errors }: Problem): string | undefined {
+  if (!message) return undefined
+  const each = (Array.isArray(errors) ? errors : []).map(x =>
+    typeof x === 'string' ? x : (x.message ?? [x.resource, x.field, x.code].filter(Boolean).join(' ')),
+  )
+  return [message, each.join('; ')].filter(Boolean).join(': ').replace(/\s+/g, ' ')
+}
+
 export function toHostError(e: unknown): HostError {
   if (e instanceof HostError) return e
   const failure = (e ?? {}) as OctokitFailure
@@ -94,7 +123,8 @@ export function toHostError(e: unknown): HostError {
   const secondary = /secondary rate limit/i.test(failure.message ?? '')
   if (status === 429 || (status === 403 && (limited || secondary))) return hostError('rate-limit')
   if (status === 403) return hostError('forbidden')
-  return hostError(status === 404 ? 'not-found' : 'other', failure.message)
+  const said = status === 422 ? validationMessage(problem(e)) : undefined
+  return hostError(status === 404 ? 'not-found' : 'other', said ?? failure.message)
 }
 
 /** Whether the failure is only that lookups under `repository`, named as `lookup` accepts, found nothing. */
@@ -126,8 +156,65 @@ async function withStacks<T>(read: (stacks: boolean) => Promise<T>): Promise<T> 
 const batches = <T>(list: T[], size = BATCH): T[][] =>
   Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size))
 
-const notYet = async (): Promise<never> => {
-  throw new HostError('other', 'not written yet')
+interface RestIssue {
+  number: number; title: string; body?: string | null; html_url: string; state: string
+  labels: (string | { name?: string })[]
+  user: { login: string } | null
+  created_at: string; updated_at: string
+}
+
+interface RestComment { body?: string; html_url: string; created_at: string; user: { login: string } | null }
+
+interface RestPullRequest {
+  number: number; title: string; body: string | null; html_url: string; state: string; draft?: boolean
+  head: { ref: string; repo: { id: number | bigint } | null }
+  base: { ref: string; repo: { id: number | bigint } }
+  user: { login: string; type: string } | null
+  updated_at: string
+}
+
+// The answers to a write. What the current token has just written is trusted.
+
+const writtenIssue = (answer: RestIssue): HostIssue => ({
+  number: answer.number,
+  title: answer.title,
+  body: answer.body ?? '',
+  url: answer.html_url,
+  state: answer.state === 'open' ? 'open' : 'closed',
+  labels: answer.labels.map(l => (typeof l === 'string' ? l : (l.name ?? ''))),
+  author: answer.user?.login ?? '',
+  trusted: true,
+  createdAt: answer.created_at,
+  updatedAt: answer.updated_at,
+})
+
+const writtenComment = (answer: RestComment): HostComment => ({
+  body: answer.body ?? '',
+  author: answer.user?.login ?? '',
+  trusted: true,
+  createdAt: answer.created_at,
+  url: answer.html_url,
+})
+
+/** A pull request just opened: it has no review and no checks yet. */
+function openedPullRequest(answer: RestPullRequest): HostPullRequest {
+  const author = answer.user?.login ?? ''
+  return {
+    number: answer.number,
+    title: answer.title,
+    body: answer.body ?? '',
+    url: answer.html_url,
+    state: 'OPEN',
+    head: answer.head.ref,
+    base: answer.base.ref,
+    sameRepo: answer.head.repo?.id === answer.base.repo.id,
+    author,
+    authorIsBot: answer.user?.type === 'Bot' || author.endsWith('[bot]'),
+    updatedAt: answer.updated_at,
+    isDraft: answer.draft === true,
+    reviewDecision: '',
+    failingChecks: 0,
+  }
 }
 
 export function createGitHub(repo: RepoRef, token: string, fetch?: typeof globalThis.fetch): HostService {
@@ -135,9 +222,11 @@ export function createGitHub(repo: RepoRef, token: string, fetch?: typeof global
   const log = { debug: silent, info: silent, warn: silent, error: silent }
   const octokit = new Client({ auth: token, log, request: { fetch, log } })
   const at = { owner: repo.owner, name: repo.name }
+  /** The same repository, as the REST paths name it. */
+  const path = { owner: repo.owner, repo: repo.name }
 
   /** Every failure leaves as a `HostError` that cannot hold the token. */
-  const read = async <T>(body: () => Promise<T>): Promise<T> => {
+  const guarded = async <T>(body: () => Promise<T>): Promise<T> => {
     try {
       return await body()
     } catch (e) {
@@ -169,7 +258,7 @@ export function createGitHub(repo: RepoRef, token: string, fetch?: typeof global
     issueUrl: /https:\/\/github\.com\/(?<owner>[\w.-]+)\/(?<name>[\w.-]+)\/issues\/(?<number>\d+)(?!\w|\/\w)/,
 
     readRepository: () =>
-      read(async () => {
+      guarded(async () => {
         const data = await octokit.graphql<{ repository: { defaultBranchRef: { name: string } | null; hasIssuesEnabled: boolean } }>(
           REPOSITORY_QUERY, at,
         )
@@ -178,13 +267,13 @@ export function createGitHub(repo: RepoRef, token: string, fetch?: typeof global
       }),
 
     listOpenIssues: () =>
-      read(async () => {
+      guarded(async () => {
         const data = await octokit.graphql.paginate<{ repository: { issues: { nodes: IssueNode[] } } }>(ISSUES_QUERY, at)
         return data.repository.issues.nodes.map(toIssue)
       }),
 
     getIssues: numbers =>
-      read(async () => {
+      guarded(async () => {
         type Data = { repository: Record<string, IssueNode | null> }
         const found = new Map<number, HostIssue>()
         for (const batch of batches(numbers)) {
@@ -198,7 +287,7 @@ export function createGitHub(repo: RepoRef, token: string, fetch?: typeof global
       }),
 
     listComments: issue =>
-      read(async () => {
+      guarded(async () => {
         const data = await octokit.graphql.paginate<{ repository: { issue: { comments: { nodes: CommentNode[] } } } }>(
           COMMENTS_QUERY, { ...at, number: issue },
         )
@@ -206,7 +295,7 @@ export function createGitHub(repo: RepoRef, token: string, fetch?: typeof global
       }),
 
     listPullRequests: ({ limit, since }) =>
-      read(async () => {
+      guarded(async () => {
         type Data = { repository: { pullRequests: { nodes: PullRequestNode[] } } }
         // One after the other: read together, one merged between the two answers would be in neither.
         const open = await withStacks(stacks => octokit.graphql.paginate<Data>(openPullRequestsQuery(stacks), at))
@@ -221,7 +310,7 @@ export function createGitHub(repo: RepoRef, token: string, fetch?: typeof global
       }),
 
     onBranch: (shas, branch) =>
-      read(async () => {
+      guarded(async () => {
         // One unknown commit fails a whole comparison query with no data, so ask which exist first.
         type Objects = { repository: Record<string, { __typename: string } | null> }
         const commits: string[] = []
@@ -247,7 +336,7 @@ export function createGitHub(repo: RepoRef, token: string, fetch?: typeof global
       }),
 
     getPullRequest: n =>
-      read(async () => {
+      guarded(async () => {
         type Data = { repository: { pullRequest: PullRequestNode } }
         try {
           const { repository } = await octokit.graphql<Data>(PULL_REQUEST_QUERY, { ...at, number: n })
@@ -259,15 +348,75 @@ export function createGitHub(repo: RepoRef, token: string, fetch?: typeof global
         }
       }),
 
-    createIssue: notYet,
-    updateBody: notYet,
-    addComment: notYet,
-    ensureLabel: notYet,
-    addLabel: notYet,
-    removeLabel: notYet,
-    closeIssue: notYet,
-    createPullRequest: notYet,
-    updatePullRequestBody: notYet,
+    // No write is tried twice: one that failed may still have been made.
+    createIssue: ({ title, body, labels }) =>
+      guarded(async () => {
+        const { data } = await octokit.request('POST /repos/{owner}/{repo}/issues', { ...path, title, body, labels })
+        return writtenIssue(data)
+      }),
+
+    updateBody: (issue, body) =>
+      guarded(async () => {
+        await octokit.request('PATCH /repos/{owner}/{repo}/issues/{issue_number}', { ...path, issue_number: issue, body })
+      }),
+
+    addComment: (issue, body) =>
+      guarded(async () => {
+        const { data } = await octokit.request('POST /repos/{owner}/{repo}/issues/{issue_number}/comments', {
+          ...path, issue_number: issue, body,
+        })
+        return writtenComment(data)
+      }),
+
+    ensureLabel: ({ name, color, description }) =>
+      guarded(async () => {
+        try {
+          await octokit.request('POST /repos/{owner}/{repo}/labels', { ...path, name, color, description })
+        } catch (e) {
+          const exists = problem(e).errors?.some(x => typeof x !== 'string' && x.code === 'already_exists')
+          if (!(refused(e, 422) && exists)) throw e
+        }
+      }),
+
+    addLabel: (issue, name) =>
+      guarded(async () => {
+        await octokit.request('POST /repos/{owner}/{repo}/issues/{issue_number}/labels', {
+          ...path, issue_number: issue, labels: [name],
+        })
+      }),
+
+    removeLabel: (issue, name) =>
+      guarded(async () => {
+        try {
+          await octokit.request('DELETE /repos/{owner}/{repo}/issues/{issue_number}/labels/{name}', {
+            ...path, issue_number: issue, name,
+          })
+        } catch (e) {
+          // A missing issue or repository is also a 404, under another message.
+          if (!(refused(e, 404) && problem(e).message === 'Label does not exist')) throw e
+        }
+      }),
+
+    closeIssue: (issue, reason) =>
+      guarded(async () => {
+        await octokit.request('PATCH /repos/{owner}/{repo}/issues/{issue_number}', {
+          ...path, issue_number: issue, state: 'closed',
+          state_reason: reason === 'completed' ? 'completed' : 'not_planned',
+        })
+      }),
+
+    createPullRequest: ({ title, body, head, base, draft }) =>
+      guarded(async () => {
+        const { data } = await octokit.request('POST /repos/{owner}/{repo}/pulls', {
+          ...path, title, body, head, base, draft,
+        })
+        return openedPullRequest(data)
+      }),
+
+    updatePullRequestBody: (n, body) =>
+      guarded(async () => {
+        await octokit.request('PATCH /repos/{owner}/{repo}/pulls/{pull_number}', { ...path, pull_number: n, body })
+      }),
   }
 }
 
