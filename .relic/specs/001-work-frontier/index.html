@@ -273,7 +273,9 @@
       board: author, head branch, last update and the same review evidence. They come from
       the listing status already reads, so they cost no extra call. Bot and app authors stay
       out, as do merged and closed pull requests, which are history, and pull requests tied
-      only to a closed issue. They are evidence of work outside the frontier, not work items:
+      only to a closed issue. A submodule's pull request that names only the
+      submodule's own issues is listed too, because those issues are not on this board.
+      They are evidence of work outside the frontier, not work items:
       Ranni never creates an issue for one. Adopting one is the reader's call, by writing an
       issue the pull request names. Narrowing status to ids leaves them out.
     </p>
